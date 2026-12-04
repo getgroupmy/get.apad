@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS tenants(id uuid PRIMARY KEY, name text NOT NULL);
+CREATE TABLE IF NOT EXISTS accounts(tenant_id uuid REFERENCES tenants(id), id uuid, label text NOT NULL, credential_ciphertext text NOT NULL, active boolean NOT NULL DEFAULT true, PRIMARY KEY(tenant_id,id));
+CREATE TABLE IF NOT EXISTS apps(tenant_id uuid REFERENCES tenants(id), id uuid, name text NOT NULL, key_hash text UNIQUE NOT NULL, active boolean NOT NULL DEFAULT true, PRIMARY KEY(tenant_id,id));
+CREATE TABLE IF NOT EXISTS grants(tenant_id uuid, account_id uuid, app_id uuid, scopes text[] NOT NULL CHECK(scopes <@ ARRAY['lookup','prepare','submit']::text[]), active boolean NOT NULL DEFAULT true, PRIMARY KEY(tenant_id,account_id,app_id), FOREIGN KEY(tenant_id,account_id) REFERENCES accounts(tenant_id,id), FOREIGN KEY(tenant_id,app_id) REFERENCES apps(tenant_id,id));
+CREATE TABLE IF NOT EXISTS audit(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, tenant_id uuid REFERENCES tenants(id), actor text NOT NULL, action text NOT NULL, target text NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
