@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
+import {setTimeout as sleep} from 'node:timers/promises';
+import pg from 'pg';
+test('console sessions and tenant isolation against PostgreSQL',{skip:!process.env.TEST_DATABASE_URL,timeout:30000},async t=>{
+ const db=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL});
+ const {readFile}=await import('node:fs/promises');
+ await db.query(await readFile(new URL('../db/001.sql',import.meta.url),'utf8'));await db.end();
+ const secret=randomBytes(32).toString('hex'),port=31983,base='http://127.0.0.1:'+port;
+ const child=spawn(process.execPath,['src/server.js'],{env:{...process.env,DATABASE_URL:process.env.TEST_DATABASE_URL,ADMIN_TOKEN:secret,VAULT_KEY:randomBytes(32).toString('base64'),PORT:String(port)},stdio:'inherit'});
+ t.after(()=>child.kill());
+ let ready=false;for(let i=0;i<100;i++){if(child.exitCode!==null)break;try{ready=(await fetch(base+'/health')).ok;if(ready)break;}catch{}await sleep(100);}assert.ok(ready,'server starts');
+ async function req(path,{method='GET',token=secret,body,status=200}={}){const r=await fetch(base+path,{method,headers:{Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});const data=await r.json();assert.equal(r.status,status,JSON.stringify(data));return data;}
+ const suffix=randomBytes(4).toString('hex'),password='test-long-password';
+ const a=await req('/admin/tenants',{method:'POST',body:{name:'Tenant A '+suffix}}),b=await req('/admin/tenants',{method:'POST',body:{name:'Tenant B '+suffix}});
+ const user=await req('/admin/users',{method:'POST',body:{username:'operator-'+suffix,password,role:'operator',tenantId:a.id}});
+ await req('/admin/users',{method:'POST',body:{username:'viewer-'+suffix,password,role:'viewer',tenantId:a.id}});
+ const login=async role=>(await req('/admin/session/login',{method:'POST',body:{username:role+'-'+suffix,password},token:''})).token;
+ const op=await login('operator'),viewer=await login('viewer');
+ const account=await req('/admin/accounts',{method:'POST',token:op,body:{tenantId:a.id,label:'Test account',username:'dummy',password:'dummy'}});
+ await req('/admin/accounts',{method:'POST',token:op,body:{tenantId:b.id,label:'Denied',username:'dummy',password:'dummy'},status:403});
+ await req('/admin/apps',{method:'POST',token:viewer,body:{tenantId:a.id,name:'Denied'},status:403});
+ await req('/admin/users',{token:op,status:403});
+ const app=await req('/admin/apps',{method:'POST',token:op,body:{tenantId:a.id,name:'App'}});
+ await req('/admin/grants',{method:'PUT',token:op,body:{tenantId:a.id,accountId:account.id,appId:app.id,permissions:['lookup']}});
+ const visible=await req('/v1/accounts',{token:app.key});assert.equal(visible.length,1);assert.equal(visible[0].id,account.id);
+ await req('/v1/accounts/'+account.id+'/submit',{method:'POST',token:app.key,status:403});
+ await req('/v1/accounts/'+account.id+'/lookup',{method:'POST',token:app.key,status:503});
+ const snapshot=await req('/admin/snapshot',{token:viewer});assert.deepEqual(snapshot.tenants.map(x=>x.id),[a.id]);assert.equal(snapshot.accounts[0].credential_ciphertext,undefined);assert.equal(snapshot.apps[0].key_hash,undefined);assert.equal(snapshot.audit.find(x=>x.action==='account.create').actor,'operator-'+suffix);
+ await req('/admin/users/'+user.id+'/revoke',{method:'POST'});await req('/admin/snapshot',{token:op,status:401});
+ await req('/admin/session/logout',{method:'POST',token:viewer});await req('/admin/snapshot',{token:viewer,status:401});
+});
