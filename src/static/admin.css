@@ -46,23 +46,22 @@
   .thumb { width:56px; height:40px; object-fit:cover; border-radius:6px; border:1px solid var(--line); }
   dl { display:grid; grid-template-columns:max-content 1fr; gap:4px 16px; margin:0; } dt { color:var(--mute); } dd { margin:0; word-break:break-word; }
   nav button { white-space:nowrap; }
-  /* Phones: nothing may be wider than the screen. The tabs become one row that scrolls sideways,
-     wide tables scroll inside their own card, and the counters line up three to a row. */
+  /* Phones: nothing may be wider than the screen. The tabs wrap so every one stays visible,
+     and the counters line up three to a row. */
   @media (max-width: 760px) {
-    html, body { overflow-x:hidden; }
+    html, body { overflow-x:clip; } /* clip, not hidden: hidden would stop the status line sticking */
     header { padding:10px 12px; gap:8px 10px; }
     header h1 { font-size:16px; margin:0; }
     header > span[style*="flex:1"] { display:none; }
-    nav { order:5; width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; scrollbar-width:none; padding-bottom:2px; }
-    nav::-webkit-scrollbar { display:none; }
-    nav button { flex:0 0 auto; padding:8px 11px; }
+    nav { order:5; width:100%; flex-wrap:wrap; gap:4px; }
+    nav button { flex:0 0 auto; padding:7px 10px; border:1px solid var(--line); }
+    nav button.on { border-color:var(--ink); }
     header > a.mute { margin:0 0 0 auto !important; }
     #health { order:6; flex:1 1 auto; font-size:12px; }
     #whoami { order:7; margin-left:auto !important; font-size:12px; }
     #logout { padding:6px 10px; }
     main { padding:12px; }
     .card { padding:14px 12px; overflow-x:auto; -webkit-overflow-scrolling:touch; }
-    .card table { min-width:520px; }
     .card dl { grid-template-columns:minmax(90px,max-content) 1fr; gap:4px 10px; }
     .stats { display:grid; grid-template-columns:repeat(6,1fr); gap:8px; }
     .stat { min-width:0; padding:10px 12px; grid-column:span 2; }
@@ -84,3 +83,20 @@ button:disabled { opacity:.55; cursor:not-allowed; }
 .table-scroll { overflow-x:auto; }
 fieldset { border:1px solid var(--line); border-radius:8px; margin:12px 0; }
 fieldset label { display:inline-flex; gap:6px; margin:4px 12px 4px 0; align-items:center; } fieldset input { width:auto; }
+
+/* Status line: sticks to the top while scrolling so results of forms lower on the page stay visible. */
+#message { position:sticky; top:8px; z-index:5; margin:0 0 16px; padding:10px 14px; border-radius:10px; border:1px solid currentColor; background:var(--card); font-weight:600; }
+#message:empty { display:none; }
+#message.ok { color:var(--ok); } #message.error { color:var(--bad); }
+/* Phones: table rows become labelled cards instead of scrolling sideways. Labels come from data-label set by admin.js. */
+@media (max-width:760px) {
+  .card table, .card tbody, .card tr, .card td { display:block; width:100%; }
+  .card thead { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }
+  .card tr { border:1px solid var(--line); border-radius:10px; padding:4px 12px; margin-bottom:10px; }
+  .card td { display:grid; grid-template-columns:minmax(96px,34%) 1fr; gap:8px; padding:7px 0; overflow-wrap:anywhere; }
+  .card tr td:last-child { border-bottom:0; }
+  .card td::before { content:attr(data-label); color:var(--mute); font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  .card td:empty::after { content:"—"; color:var(--mute); }
+  .card td > .btn { justify-self:start; }
+  #message { top:6px; }
+}
