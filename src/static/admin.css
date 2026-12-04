@@ -1,0 +1,86 @@
+
+  :root { --bg:#f5f6f8; --card:#fff; --ink:#16202c; --mute:#667085; --line:#e3e6eb; --brand:#0b6e4f;
+          --ok:#12805c; --bad:#c0362c; --warn:#b26a00; --info:#3b5bdb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#10151b; --card:#19212b; --ink:#e8edf3; --mute:#93a0b1; --line:#2a3542; --brand:#3ecf9a;
+            --ok:#3ecf9a; --bad:#ff7b72; --warn:#f0b34a; --info:#8da2ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  header { display:flex; gap:16px; align-items:center; padding:12px 20px; background:var(--card); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0 12px 0 0; }
+  nav { display:flex; gap:4px; }
+  nav button { background:none; border:0; color:var(--mute); padding:8px 12px; border-radius:8px; font:inherit; cursor:pointer; }
+  nav button.on { background:var(--bg); color:var(--ink); font-weight:600; }
+  main { max-width:1180px; margin:0 auto; padding:20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  h2 { font-size:15px; margin:0 0 12px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:9px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--mute); font-weight:600; }
+  tr.row { cursor:pointer; } tr.row:hover { background:var(--bg); }
+  .pill { display:inline-block; padding:2px 9px; border-radius:99px; font-size:12px; font-weight:600; border:1px solid currentColor; }
+  .approved,.pass { color:var(--ok); } .rejected,.fail { color:var(--bad); } .review { color:var(--warn); }
+  .processing,.created { color:var(--info); } .skipped,.expired,.deleted { color:var(--mute); }
+  input, select, textarea { font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); width:100%; }
+  label { display:block; font-size:12px; color:var(--mute); margin:10px 0 4px; }
+  button.btn { font:inherit; font-weight:600; padding:8px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+  button.primary { background:var(--brand); border-color:var(--brand); color:#fff; }
+  button.danger { color:var(--bad); }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:12px; }
+  .imgs { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; }
+  .imgs figure { margin:0; } .imgs img { width:100%; border-radius:8px; border:1px solid var(--line); display:block; }
+  figcaption, .mute { color:var(--mute); font-size:12px; }
+  .stats { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:16px; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:10px 16px; min-width:110px; }
+  .stat b { display:block; font-size:22px; }
+  pre { background:var(--bg); padding:10px; border-radius:8px; overflow:auto; font-size:12.5px; margin:0; white-space:pre-wrap; word-break:break-word; }
+  .bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .secret { font-family:ui-monospace,monospace; word-break:break-all; }
+  .nowrap { white-space:nowrap; }
+  .key { font-family:ui-monospace,monospace; white-space:nowrap; }
+  .hook { max-width:260px; overflow-wrap:anywhere; font-size:13px; }
+  .acts { white-space:nowrap; } .acts .btn + .btn { margin-left:6px; }
+  .hide { display:none; }
+  .slot select, .slot input.file { margin-bottom:6px; }
+  .thumb { width:56px; height:40px; object-fit:cover; border-radius:6px; border:1px solid var(--line); }
+  dl { display:grid; grid-template-columns:max-content 1fr; gap:4px 16px; margin:0; } dt { color:var(--mute); } dd { margin:0; word-break:break-word; }
+  nav button { white-space:nowrap; }
+  /* Phones: nothing may be wider than the screen. The tabs become one row that scrolls sideways,
+     wide tables scroll inside their own card, and the counters line up three to a row. */
+  @media (max-width: 760px) {
+    html, body { overflow-x:hidden; }
+    header { padding:10px 12px; gap:8px 10px; }
+    header h1 { font-size:16px; margin:0; }
+    header > span[style*="flex:1"] { display:none; }
+    nav { order:5; width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; scrollbar-width:none; padding-bottom:2px; }
+    nav::-webkit-scrollbar { display:none; }
+    nav button { flex:0 0 auto; padding:8px 11px; }
+    header > a.mute { margin:0 0 0 auto !important; }
+    #health { order:6; flex:1 1 auto; font-size:12px; }
+    #whoami { order:7; margin-left:auto !important; font-size:12px; }
+    #logout { padding:6px 10px; }
+    main { padding:12px; }
+    .card { padding:14px 12px; overflow-x:auto; -webkit-overflow-scrolling:touch; }
+    .card table { min-width:520px; }
+    .card dl { grid-template-columns:minmax(90px,max-content) 1fr; gap:4px 10px; }
+    .stats { display:grid; grid-template-columns:repeat(6,1fr); gap:8px; }
+    .stat { min-width:0; padding:10px 12px; grid-column:span 2; }
+    /* five counters: three on the first row, two wider ones on the second (four: two and two) */
+    .stat:nth-child(4):nth-last-child(2), .stat:nth-child(5):last-child,
+    .stat:nth-child(1):nth-last-child(4), .stat:nth-child(1):nth-last-child(4) ~ .stat { grid-column:span 3; }
+    .bar > select, .bar > input { width:auto; flex:1 1 140px; min-width:0; }
+    .bar > button.btn { flex:0 0 auto; }
+    .grid { grid-template-columns:1fr; }
+    #login { margin:24px auto !important; }
+    button.btn { padding:9px 12px; }
+  }
+
+/* GET.APAD additions: keep eKYC layout and status palette; blue primary for APAD. */
+:root { --brand:#08779e; }
+@media (prefers-color-scheme:dark){ :root { --brand:#72d5fa; } button.primary { color:#10151b; }}
+button:disabled { opacity:.55; cursor:not-allowed; }
+:focus-visible { outline:2px solid var(--info); outline-offset:2px; }
+.table-scroll { overflow-x:auto; }
+fieldset { border:1px solid var(--line); border-radius:8px; margin:12px 0; }
+fieldset label { display:inline-flex; gap:6px; margin:4px 12px 4px 0; align-items:center; } fieldset input { width:auto; }
