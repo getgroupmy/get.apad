@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import {readFile} from 'node:fs/promises';
 import pg from 'pg';
 import {randomUUID,randomBytes,createHash,timingSafeEqual} from 'node:crypto';
 import {seal} from './vault.js';
@@ -14,6 +15,11 @@ const admin=async(r,p)=>{if(!timingSafeEqual(Buffer.from(hash(token(r))),Buffer.
 async function transaction(fn){const c=await db.connect();try{await c.query('BEGIN');const result=await fn(c);await c.query('COMMIT');return result;}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
 const audit=(c,t,a,target)=>c.query('INSERT INTO audit(tenant_id,actor,action,target) VALUES($1,$2,$3,$4)',[t,'admin',a,target]);
 api.setErrorHandler((e,r,p)=>p.code(e.statusCode===400?400:e.code==='23503'?404:500).send({error:e.statusCode===400?'invalid_request':e.code==='23503'?'not_found':'request_failed'}));
+api.addHook('onRequest',async(r,p)=>{p.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff').header('Referrer-Policy','no-referrer');});
+const assets=[['/console','admin.html','text/html; charset=utf-8'],['/console/admin.css','admin.css','text/css; charset=utf-8'],['/console/admin.js','admin.js','text/javascript; charset=utf-8']];
+for(const [path,file,type] of assets)api.get(path,async(r,p)=>p.header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'").type(type).send(await readFile(new URL('./static/'+file,import.meta.url),'utf8')));
+api.get('/',async(r,p)=>p.redirect('/console'));
+api.get('/admin/snapshot',{preHandler:admin},async()=>{const queries={tenants:'SELECT id,name FROM tenants ORDER BY name,id',accounts:'SELECT tenant_id,id,label,active FROM accounts ORDER BY label,id',apps:'SELECT tenant_id,id,name,active FROM apps ORDER BY name,id',grants:'SELECT tenant_id,account_id,app_id,scopes,active FROM grants ORDER BY tenant_id,account_id,app_id',audit:'SELECT tenant_id,actor,action,target,created_at FROM audit ORDER BY id DESC LIMIT 200'};const results=await Promise.all(Object.entries(queries).map(async([key,sql])=>[key,(await db.query(sql)).rows]));return Object.fromEntries(results);});
 api.get('/health',async()=>({status:'ok',liveAutomation:false}));
 api.post('/admin/tenants',{preHandler:admin},async(r,p)=>{const {name}=r.body||{};if(typeof name!=='string'||!name.trim())return p.code(400).send({error:'invalid_name'});const id=randomUUID();await transaction(async c=>{await c.query('INSERT INTO tenants VALUES($1,$2)',[id,name]);await audit(c,id,'tenant.create',id);});return {id};});
 api.post('/admin/accounts',{preHandler:admin},async(r,p)=>{const {tenantId,label,username,password}=r.body||{};if(!uuid(tenantId)||![label,username,password].every(x=>typeof x==='string'&&x.length>0))return p.code(400).send({error:'invalid_account'});const id=randomUUID();await transaction(async c=>{await c.query('INSERT INTO accounts(tenant_id,id,label,credential_ciphertext) VALUES($1,$2,$3,$4)',[tenantId,id,label,seal(JSON.stringify({username,password}),tenantId+'/'+id)]);await audit(c,tenantId,'account.create',id);});return {id,status:'unverified'};});
