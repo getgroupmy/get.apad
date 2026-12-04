@@ -1,0 +1,24 @@
+import Fastify from 'fastify';
+import pg from 'pg';
+import {randomUUID,randomBytes,createHash,timingSafeEqual} from 'node:crypto';
+import {seal} from './vault.js';
+import {permits,scopes} from './policy.js';
+const {DATABASE_URL,ADMIN_TOKEN,VAULT_KEY}=process.env;
+if(!DATABASE_URL || !ADMIN_TOKEN || ADMIN_TOKEN.length<32 || Buffer.from(VAULT_KEY||'','base64').length!==32)throw Error('Configure database and strong secrets');
+const db=new pg.Pool({connectionString:DATABASE_URL});
+const api=Fastify({logger:false,bodyLimit:65536});
+const hash=s=>createHash('sha256').update(s).digest('hex');
+const token=r=>r.headers.authorization?.startsWith('Bearer ')?r.headers.authorization.slice(7):'';
+const uuid=s=>typeof s==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
+const admin=async(r,p)=>{if(!timingSafeEqual(Buffer.from(hash(token(r))),Buffer.from(hash(ADMIN_TOKEN))))return p.code(401).send({error:'unauthorized'});};
+async function transaction(fn){const c=await db.connect();try{await c.query('BEGIN');const result=await fn(c);await c.query('COMMIT');return result;}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
+const audit=(c,t,a,target)=>c.query('INSERT INTO audit(tenant_id,actor,action,target) VALUES($1,$2,$3,$4)',[t,'admin',a,target]);
+api.setErrorHandler((e,r,p)=>p.code(e.statusCode===400?400:e.code==='23503'?404:500).send({error:e.statusCode===400?'invalid_request':e.code==='23503'?'not_found':'request_failed'}));
+api.get('/health',async()=>({status:'ok',liveAutomation:false}));
+api.post('/admin/tenants',{preHandler:admin},async(r,p)=>{const {name}=r.body||{};if(typeof name!=='string'||!name.trim())return p.code(400).send({error:'invalid_name'});const id=randomUUID();await transaction(async c=>{await c.query('INSERT INTO tenants VALUES($1,$2)',[id,name]);await audit(c,id,'tenant.create',id);});return {id};});
+api.post('/admin/accounts',{preHandler:admin},async(r,p)=>{const {tenantId,label,username,password}=r.body||{};if(!uuid(tenantId)||![label,username,password].every(x=>typeof x==='string'&&x.length>0))return p.code(400).send({error:'invalid_account'});const id=randomUUID();await transaction(async c=>{await c.query('INSERT INTO accounts(tenant_id,id,label,credential_ciphertext) VALUES($1,$2,$3,$4)',[tenantId,id,label,seal(JSON.stringify({username,password}),tenantId+'/'+id)]);await audit(c,tenantId,'account.create',id);});return {id,status:'unverified'};});
+api.post('/admin/apps',{preHandler:admin},async(r,p)=>{const {tenantId,name}=r.body||{};if(!uuid(tenantId)||typeof name!=='string'||!name.trim())return p.code(400).send({error:'invalid_app'});const id=randomUUID(),key=randomBytes(32).toString('hex');await transaction(async c=>{await c.query('INSERT INTO apps(tenant_id,id,name,key_hash) VALUES($1,$2,$3,$4)',[tenantId,id,name,hash(key)]);await audit(c,tenantId,'app.create',id);});return {id,key};});
+api.put('/admin/grants',{preHandler:admin},async(r,p)=>{const {tenantId,accountId,appId,permissions,active=true}=r.body||{};if(![tenantId,accountId,appId].every(uuid)||!Array.isArray(permissions)||!permissions.every(x=>scopes.includes(x))||typeof active!=='boolean')return p.code(400).send({error:'invalid_grant'});await transaction(async c=>{await c.query('INSERT INTO grants(tenant_id,account_id,app_id,scopes,active) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,account_id,app_id) DO UPDATE SET scopes=EXCLUDED.scopes,active=EXCLUDED.active',[tenantId,accountId,appId,permissions,active]);await audit(c,tenantId,'grant.update',accountId+'/'+appId);});return {ok:true};});
+api.get('/v1/accounts',async(r,p)=>{const result=await db.query('SELECT a.id,a.label,g.scopes FROM apps s JOIN grants g ON g.tenant_id=s.tenant_id AND g.app_id=s.id JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id WHERE s.key_hash=$1 AND s.active AND g.active AND a.active',[hash(token(r))]);const app=await db.query('SELECT id FROM apps WHERE key_hash=$1 AND active',[hash(token(r))]);if(!app.rowCount)return p.code(401).send({error:'unauthorized'});return result.rows;});
+api.post('/v1/accounts/:id/:scope',async(r,p)=>{const {id,scope}=r.params;if(!uuid(id)||!scopes.includes(scope))return p.code(400).send({error:'invalid_request'});const result=await db.query('SELECT g.*,a.active AS account_active,s.active AS app_active FROM apps s JOIN grants g ON g.tenant_id=s.tenant_id AND g.app_id=s.id JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id WHERE s.key_hash=$1 AND a.id=$2',[hash(token(r)),id]);if(!permits(result.rows[0],scope))return p.code(403).send({error:'forbidden'});return p.code(503).send({error:'portal_adapter_not_enabled'});});
+await api.listen({host:'0.0.0.0',port:Number(process.env.PORT||3000)});
