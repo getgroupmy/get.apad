@@ -1,0 +1,28 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: getapad
+      POSTGRES_USER: getapad
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+      - ./db/001.sql:/docker-entrypoint-initdb.d/001.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U getapad -d getapad"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+  api:
+    build: .
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?required}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?required}
+      VAULT_KEY: ${VAULT_KEY:?required}
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  dbdata:
