@@ -24,3 +24,5 @@ No live submissions or lookups implemented. Use dummy credentials for testing.
 For Compose set POSTGRES_PASSWORD and DATABASE_URL with hostname db and matching URL-encoded password; generate ADMIN_TOKEN and VAULT_KEY independently. Do not expose the service publicly.
 
 The server applies db/*.sql in order at startup; every file is idempotent.
+
+Portal sessions, the worker and manual re-authentication: see docs/PORTAL.md.

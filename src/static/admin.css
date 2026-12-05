@@ -40,7 +40,7 @@
   .nowrap { white-space:nowrap; }
   .key { font-family:ui-monospace,monospace; white-space:nowrap; }
   .hook { max-width:260px; overflow-wrap:anywhere; font-size:13px; }
-  .acts { white-space:nowrap; } .acts .btn + .btn { margin-left:6px; }
+  .acts { display:flex; flex-wrap:wrap; gap:6px; }
   .hide { display:none; }
   .slot select, .slot input.file { margin-bottom:6px; }
   .thumb { width:56px; height:40px; object-fit:cover; border-radius:6px; border:1px solid var(--line); }
