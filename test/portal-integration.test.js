@@ -29,9 +29,9 @@ test('portal sessions, worker, account lock and origin blocking against PostgreS
 
  // Manual re-authentication: the test plays the person signing in; captureSession only watches.
  const adapter=loadAdapter(info.adapter,{baseUrl:info.baseUrl});const browser=await chromium.launch();t.after(()=>browser.close());
- const page=await openSignIn(browser,adapter);const captured=captureSession(page,adapter,{pollMs:100,timeoutMs:20000});
+ const signIn=await openSignIn(browser,adapter),page=signIn.page;const captured=captureSession(page,adapter,{pollMs:100,timeoutMs:20000});
  await page.fill('#u',portal.username);await page.fill('#p',portal.password);await page.click('#go');
- const state=await captured;await page.context().close();
+ const state=await captured;await signIn.close();
  assert.deepEqual(state.cookies.map(c=>c.name),['sid']);assert.equal(portal.beacons.length,0,'sign-in browser blocked the other origin');
  await req(`/admin/accounts/${account}/session`,{method:'PUT',body:{tenantId,storageState:{cookies:[{name:'x',value:'y',domain:'tracker.example',path:'/'}]}},status:400});
  assert.deepEqual(await req(`/admin/accounts/${account}/session`,{method:'PUT',body:{tenantId,storageState:{...state,cookies:[...state.cookies,{name:'track',value:'1',domain:'tracker.example',path:'/'}]}}}),{cookies:1,status:'unchecked'});

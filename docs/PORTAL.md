@@ -21,23 +21,54 @@ with an authorised test account. No selectors are invented.
   `failed` with "outcome unknown"; jobs are never re-run automatically. At most 5 jobs may be queued
   per account.
 - **Isolated browser contexts.** Each job gets a new Playwright context with only that account's
-  session; service workers and downloads are blocked. Every request to an origin outside the
-  adapter's approved list is aborted and recorded in the job result.
+  session; service workers and downloads are blocked and pop-ups are closed. See "Approved origins".
 - **Execution-time checks.** Before running, the worker rechecks that the account is still active and
   consented and, for app-requested jobs, that the grant still permits the job.
 - **Session expiry.** If the portal no longer shows a signed-in page, the job ends `needs_reauth`,
   the session is marked "Sign-in needed" and the console asks a person to sign in again.
 
-The only job type today is `session_check`. Lookups and submissions come in later milestones.
+Job types: `session_check` (console only) and `lookup` (API clients with the lookup scope).
+Submissions come in a later milestone.
+
+## Typed lookups
+An adapter declares each lookup it supports with a typed input and output schema
+(src/portal/schema.js: string with pattern and length, date `YYYY-MM-DD`, boolean, integer with range,
+enum; every field required, `nullable` for "may be empty", unknown fields rejected).
+
+- The API validates the input before anything is queued (400 `invalid_input` with the failing field names).
+- The worker validates it again when the job runs.
+- What the adapter read from the portal is checked against the output schema. A record that does not
+  match is **never returned**: the job fails with `invalid_result`, usually a sign that the portal page
+  changed and the adapter needs updating.
+- Input and result are sealed with `VAULT_KEY`, bound to the job, because they may hold personal data.
+  The worker deletes both `JOB_RESULT_TTL_HOURS` (default 24) after the job finishes; the job record stays.
+- Job errors are codes only. Browser error messages can contain page URLs, which may carry the input,
+  so they are never stored (unexpected failures are `portal_error`, plus the error class name).
+- The audit records the client, account and lookup type, never the input.
+
+The only lookup today is `fixture.record`, which exists for tests. **No APAD lookup types are
+defined**: their inputs, outputs and selectors will come from the real portal, studied with an
+authorised test account.
 
 ## Approved origins
 An adapter lists every origin the browser may reach. For the real portal this must include every
 origin the sign-in page needs (for example a CAPTCHA provider), found with an authorised test account.
-Anything else is blocked, in the worker and in the re-authentication browser.
+Anything else is blocked, in the worker and in the re-authentication browser, in two layers
+(src/portal/guard.js):
+
+1. **Network.** Each browser context gets its own local forward proxy that connects only to approved
+   origins (https by `CONNECT host:port`, loopback http for the fixture). Every hop of a redirect chain,
+   every frame and every worker request goes through it. This layer exists because Playwright's
+   `page.route()` sees only the first URL of a redirect chain: an approved page redirecting elsewhere
+   would otherwise be followed unchecked.
+2. **Routing.** `page.route()` refuses unapproved requests before they leave the browser and records them.
+
+The job result lists refused origins. A refused top-level navigation or redirect, or a page that ends up
+on an unapproved address, fails the job with `navigation_blocked`.
 
 ## Running the worker
 `npm run worker` with `DATABASE_URL`, `VAULT_KEY` and `PORTAL_ADAPTER`. Options: `WORKER_CONCURRENCY` (1),
-`WORKER_POLL_MS` (1000), `WORKER_JOB_TIMEOUT_MS` (60000), `WORKER_ID`. With Compose:
+`WORKER_POLL_MS` (1000), `WORKER_JOB_TIMEOUT_MS` (60000), `WORKER_ID`, `JOB_RESULT_TTL_HOURS` (24). With Compose:
 `docker compose --profile worker up` (image from `Dockerfile.worker`, whose Playwright version must
 match `package.json`). SIGTERM lets running jobs finish.
 
@@ -49,6 +80,15 @@ match `package.json`). SIGTERM lets running jobs finish.
 - POST /admin/accounts/:id/session/check {tenantId} (write): queues a session check, 202 `{jobId}`.
   409 not_active or no_session, 429 queue_full.
 - POST /admin/accounts/:id/session/clear {tenantId} (write): deletes the stored session (404 if none).
-- GET /admin/snapshot also returns `sessions` (status only) and the latest 100 `jobs`.
+- GET /admin/snapshot also returns `sessions` (status only) and the latest 100 `jobs` (never their input or result).
+
+API client routes (Authorization: Bearer APP_KEY; each call rechecks client, account and scope):
+- GET /v1/lookups: the lookup types and their input and output schemas (empty when the adapter is disabled).
+- POST /v1/accounts/:id/lookup {type,input}: 202 `{jobId,status:"queued"}`. 403 forbidden without the lookup
+  scope; 503 portal_adapter_not_enabled; 400 unknown_lookup or invalid_input `{fields}`; 409 not_active,
+  no_session or needs_reauth (a person must sign in first); 429 queue_full.
+- GET /v1/jobs/:id: `{id,accountId,type,status,error,createdAt,finishedAt,result,resultExpired}`. Only the client
+  that asked can read it (404 otherwise), and only while it still holds the lookup scope on that account (403).
+  Poll until `status` is not `queued` or `running`. Statuses: succeeded, failed, needs_reauth, cancelled.
 - Revoking an account deletes its session and cancels its queued jobs.
-All of these are audited (`session.import`, `session.check`, `session.clear`).
+All of these are audited (`session.import`, `session.check`, `session.clear`, `lookup.request`).

@@ -2,7 +2,7 @@ import Fastify from 'fastify';
 import {readFile} from 'node:fs/promises';
 import pg from 'pg';
 import {randomUUID,randomBytes,createHash,timingSafeEqual} from 'node:crypto';
-import {seal} from './vault.js';
+import {seal,unseal} from './vault.js';
 import {permits,scopes} from './policy.js';
 import {registerAdminAuth} from './admin-auth.js';
 import {rateLimiter} from './rate-limit.js';
@@ -10,7 +10,8 @@ import {readdir} from 'node:fs/promises';
 import {enqueue} from './jobs.js';
 import {loadAdapter,describe} from './portal/adapters.js';
 import {filterState} from './portal/origins.js';
-import {sessionContext} from './portal/session.js';
+import {sessionContext,jobContext} from './portal/session.js';
+import {validate,describeLookups} from './portal/schema.js';
 const {DATABASE_URL,ADMIN_TOKEN,VAULT_KEY}=process.env;
 if(!DATABASE_URL || !ADMIN_TOKEN || ADMIN_TOKEN.length<32 || Buffer.from(VAULT_KEY||'','base64').length!==32)throw Error('Configure database and strong secrets');
 const db=new pg.Pool({connectionString:DATABASE_URL});
@@ -33,7 +34,7 @@ api.addHook('onRequest',async(r,p)=>{if(!r.url.startsWith('/v1/'))return;const t
 const assets=[['/console','admin.html','text/html; charset=utf-8'],['/console/admin.css','admin.css','text/css; charset=utf-8'],['/console/admin.js','admin.js','text/javascript; charset=utf-8']];
 for(const [path,file,type] of assets)api.get(path,async(r,p)=>p.header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'").type(type).send(await readFile(new URL('./static/'+file,import.meta.url),'utf8')));
 api.get('/',async(r,p)=>p.redirect('/console'));
-api.get('/admin/snapshot',{preHandler:admin},async(r)=>{const queries={tenants:'SELECT id,name FROM tenants ORDER BY name,id',accounts:'SELECT tenant_id,id,label,active,consent_by,consent_reference,consent_at,revoked_by,revoked_at FROM accounts ORDER BY label,id',apps:'SELECT tenant_id,id,name,active,key_issued_at,revoked_by,revoked_at FROM apps ORDER BY name,id',grants:'SELECT tenant_id,account_id,app_id,scopes,active FROM grants ORDER BY tenant_id,account_id,app_id',audit:'SELECT tenant_id,actor,action,target,created_at FROM audit ORDER BY id DESC LIMIT 200',sessions:'SELECT tenant_id,account_id,status,imported_by,imported_at,checked_at FROM browser_sessions ORDER BY imported_at',jobs:'SELECT tenant_id,id,account_id,app_id,kind,status,requested_by,error,created_at,started_at,finished_at FROM jobs ORDER BY created_at DESC LIMIT 100'};const results=await Promise.all(Object.entries(queries).map(async([key,sql])=>{if(r.actor.role==='owner')return [key,(await db.query(sql)).rows];const col=key==='tenants'?'id':'tenant_id';const filtered=sql.replace(' ORDER BY ', ' WHERE '+col+'=$1 ORDER BY ');return [key,(await db.query(filtered,[r.actor.tenant_id])).rows];}));return Object.fromEntries(results);});
+api.get('/admin/snapshot',{preHandler:admin},async(r)=>{const queries={tenants:'SELECT id,name FROM tenants ORDER BY name,id',accounts:'SELECT tenant_id,id,label,active,consent_by,consent_reference,consent_at,revoked_by,revoked_at FROM accounts ORDER BY label,id',apps:'SELECT tenant_id,id,name,active,key_issued_at,revoked_by,revoked_at FROM apps ORDER BY name,id',grants:'SELECT tenant_id,account_id,app_id,scopes,active FROM grants ORDER BY tenant_id,account_id,app_id',audit:'SELECT tenant_id,actor,action,target,created_at FROM audit ORDER BY id DESC LIMIT 200',sessions:'SELECT tenant_id,account_id,status,imported_by,imported_at,checked_at FROM browser_sessions ORDER BY imported_at',jobs:'SELECT tenant_id,id,account_id,app_id,kind,lookup,status,requested_by,error,created_at,started_at,finished_at FROM jobs ORDER BY created_at DESC LIMIT 100'};const results=await Promise.all(Object.entries(queries).map(async([key,sql])=>{if(r.actor.role==='owner')return [key,(await db.query(sql)).rows];const col=key==='tenants'?'id':'tenant_id';const filtered=sql.replace(' ORDER BY ', ' WHERE '+col+'=$1 ORDER BY ');return [key,(await db.query(filtered,[r.actor.tenant_id])).rows];}));return Object.fromEntries(results);});
 api.get('/health',async()=>({status:'ok',liveAutomation:false}));
 // Readiness: process up and database reachable. Says nothing about the APAD portal (not connected).
 api.get('/ready',async(r,p)=>{try{await db.query('SELECT 1');return {status:'ready',database:'ok',liveAutomation:false};}catch{return p.code(503).send({status:'not_ready',database:'unreachable',liveAutomation:false});}});
@@ -73,5 +74,32 @@ api.post('/admin/accounts/:id/session/check',{preHandler:write},async(r,p)=>{if(
  const out=await transaction(async c=>{if(!(await liveAccount(c,tenantId,r.params.id)))return 'not_active';if(!(await c.query('SELECT 1 FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2',[tenantId,r.params.id])).rowCount)return 'no_session';const id=await enqueue(c,{tenantId,accountId:r.params.id,kind:'session_check',requestedBy:r.actor.username});if(!id)return 'queue_full';await audit(c,tenantId,r.actor.username,'session.check',r.params.id);return {jobId:id};});
  if(typeof out==='string')return p.code(out==='queue_full'?429:409).send({error:out});return p.code(202).send(out);});
 api.get('/v1/accounts',async(r,p)=>{const result=await db.query('SELECT a.id,a.label,g.scopes FROM apps s JOIN grants g ON g.tenant_id=s.tenant_id AND g.app_id=s.id JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id WHERE s.key_hash=$1 AND s.active AND g.active AND a.active AND a.consent_at IS NOT NULL',[hash(token(r))]);const app=await db.query('SELECT id FROM apps WHERE key_hash=$1 AND active',[hash(token(r))]);if(!app.rowCount)return p.code(401).send({error:'unauthorized'});return result.rows;});
+// API clients. Each call resolves the client from its key and rechecks tenant, client, account and scope.
+const GRANT_SQL='SELECT g.*,(a.active AND a.consent_at IS NOT NULL) AS account_active,s.active AS app_active FROM apps s JOIN grants g ON g.tenant_id=s.tenant_id AND g.app_id=s.id JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id WHERE s.key_hash=$1 AND a.id=$2';
+const appFor=async r=>(await db.query('SELECT id,tenant_id FROM apps WHERE key_hash=$1 AND active',[hash(token(r))])).rows[0];
+const grantFor=async(r,accountId)=>(await db.query(GRANT_SQL,[hash(token(r)),accountId])).rows[0];
+// Job errors an API client may see; anything else is reported as portal_error.
+const CLIENT_ERRORS=new Set(['not_signed_in','no_session','navigation_blocked','invalid_result','invalid_input','unknown_lookup','input_expired','account_not_active','forbidden','lease_expired: outcome unknown','job_timeout','account_revoked']);
+api.get('/v1/lookups',async(r,p)=>{if(!(await appFor(r)))return p.code(401).send({error:'unauthorized'});return describeLookups(portal);});
+api.post('/v1/accounts/:id/lookup',async(r,p)=>{const {id}=r.params;if(!uuid(id))return p.code(400).send({error:'invalid_request'});
+ const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});
+ if(!permits(await grantFor(r,id),'lookup'))return p.code(403).send({error:'forbidden'});
+ if(!portal)return p.code(503).send({error:'portal_adapter_not_enabled'});
+ const {type,input}=r.body||{};const lookup=typeof type==='string'&&Object.hasOwn(portal.lookups||{},type)?portal.lookups[type]:null;
+ if(!lookup)return p.code(400).send({error:'unknown_lookup'});
+ const v=validate(lookup.input,input);if(!v.ok)return p.code(400).send({error:'invalid_input',fields:v.fields});
+ const out=await transaction(async c=>{if(!(await liveAccount(c,app.tenant_id,id)))return 'not_active';const sess=(await c.query('SELECT status FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2',[app.tenant_id,id])).rows[0];if(!sess)return 'no_session';if(sess.status==='needs_reauth')return 'needs_reauth';
+  const jobId=await enqueue(c,{tenantId:app.tenant_id,accountId:id,appId:app.id,kind:'lookup',requestedBy:'app:'+app.id,lookup:type,input:v.value});if(!jobId)return 'queue_full';
+  // The audit names the client, account and lookup type, never the input.
+  await audit(c,app.tenant_id,'app:'+app.id,'lookup.request',id+' '+type);return {jobId,status:'queued'};});
+ if(typeof out==='string')return p.code(out==='queue_full'?429:409).send({error:out});return p.code(202).send(out);});
+api.get('/v1/jobs/:id',async(r,p)=>{if(!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});
+ const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});
+ const job=(await db.query('SELECT id,tenant_id,account_id,kind,lookup,status,error,output_ciphertext,created_at,finished_at FROM jobs WHERE id=$1 AND tenant_id=$2 AND app_id=$3',[r.params.id,app.tenant_id,app.id])).rows[0];
+ if(!job)return p.code(404).send({error:'not_found'});
+ // Results are released only while the client still holds lookup access to that account.
+ if(!permits(await grantFor(r,job.account_id),'lookup'))return p.code(403).send({error:'forbidden'});
+ return {id:job.id,accountId:job.account_id,type:job.lookup,status:job.status,error:job.error?(CLIENT_ERRORS.has(job.error)?job.error:'portal_error'):null,createdAt:job.created_at,finishedAt:job.finished_at,
+  result:job.output_ciphertext?JSON.parse(unseal(job.output_ciphertext,jobContext(job.tenant_id,job.id))):null,resultExpired:job.status==='succeeded'&&!job.output_ciphertext};});
 api.post('/v1/accounts/:id/:scope',async(r,p)=>{const {id,scope}=r.params;if(!uuid(id)||!scopes.includes(scope))return p.code(400).send({error:'invalid_request'});const result=await db.query('SELECT g.*,(a.active AND a.consent_at IS NOT NULL) AS account_active,s.active AS app_active FROM apps s JOIN grants g ON g.tenant_id=s.tenant_id AND g.app_id=s.id JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id WHERE s.key_hash=$1 AND a.id=$2',[hash(token(r)),id]);if(!permits(result.rows[0],scope))return p.code(403).send({error:'forbidden'});return p.code(503).send({error:'portal_adapter_not_enabled'});});
 await api.listen({host:'0.0.0.0',port:Number(process.env.PORT||3000)});
