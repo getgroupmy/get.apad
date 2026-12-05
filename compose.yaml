@@ -40,6 +40,7 @@ services:
       PORTAL_ADAPTER: ${PORTAL_ADAPTER:-disabled}
       FIXTURE_PORTAL_URL: ${FIXTURE_PORTAL_URL:-}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
+      JOB_RESULT_TTL_HOURS: ${JOB_RESULT_TTL_HOURS:-24}
     depends_on:
       api:
         condition: service_started

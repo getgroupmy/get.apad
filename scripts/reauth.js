@@ -14,6 +14,7 @@ import {createInterface} from 'node:readline';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {loadAdapter} from '../src/portal/adapters.js';
 import {allowedUrl,filterState} from '../src/portal/origins.js';
+import {isolatedContext} from '../src/portal/guard.js';
 
 // Waits until the person has signed in on `page`, then returns the session limited to approved origins.
 export async function captureSession(page,adapter,{timeoutMs=10*60*1000,pollMs=2000}={}){
@@ -26,11 +27,12 @@ export async function captureSession(page,adapter,{timeoutMs=10*60*1000,pollMs=2
  throw Error('Timed out waiting for sign-in.');
 }
 
-// Fresh context restricted to the adapter's origins, opened at its sign-in page.
+// Fresh isolated context restricted to the adapter's origins, opened at its sign-in page.
+// Returns {page, close()}; close() also stops its origin proxy.
 export async function openSignIn(browser,adapter){
- const context=await browser.newContext({serviceWorkers:'block',acceptDownloads:false});
- await context.route('**/*',route=>allowedUrl(route.request().url(),adapter.origins)?route.continue():route.abort('blockedbyclient'));
- const page=await context.newPage();await page.goto(adapter.loginUrl);return page;
+ const guard=await isolatedContext(browser,adapter.origins);
+ try{await guard.page.goto(adapter.loginUrl);}catch(e){await guard.close();throw e;}
+ return guard;
 }
 
 function ask(question,{hidden=false}={}){
@@ -54,9 +56,9 @@ async function main(){
   const adapter=loadAdapter(info.adapter,{baseUrl:info.baseUrl});
   const browser=await chromium.launch({headless:false});
   try{
-   const page=await openSignIn(browser,adapter);
+   const signIn=await openSignIn(browser,adapter);
    console.log('Sign in to the portal in the browser window. Complete any CAPTCHA or two-step check yourself.\nWaiting for you to finish (up to 10 minutes)...');
-   const storageState=await captureSession(page,adapter);
+   const storageState=await captureSession(signIn.page,adapter).finally(()=>signIn.close());
    const r=await call(`/admin/accounts/${accountId}/session`,{method:'PUT',token,body:{tenantId,storageState}});
    console.log(`Session saved (${r.cookies} cookie${r.cookies===1?'':'s'}). Use "Check session" in the console to confirm it works.`);
   }finally{await browser.close();}
