@@ -1,6 +1,11 @@
 # Foundation API
 Development only. Bind to localhost; use TLS and individual admin identities before deployment.
-Admin routes use Authorization: Bearer ADMIN_TOKEN.
+Admin routes use Authorization: Bearer with ADMIN_TOKEN or a console session token.
+- POST /admin/session/login {username,password} returns {token} for users without two-step sign-in, or {mfaRequired:true,challenge}.
+- POST /admin/session/mfa {challenge,code} returns {token}. 401 invalid_code for a wrong or reused code; the challenge expires after five minutes or five wrong codes.
+- POST /admin/session/mfa/setup returns {secret,uri,svg} (pending until enabled); POST /admin/session/mfa/enable {code} turns it on.
+- POST /admin/users/:id/mfa/reset (owners) clears another user's two-step sign-in and ends their sessions.
+- With MFA_REQUIRED (default true), a session opened without a code gets 403 mfa_enrollment_required everywhere except /admin/session/me, logout and the two setup routes.
 - POST /admin/tenants {name}
 - POST /admin/accounts {tenantId,label,username,password,consent:true,consentReference} (stores encrypted credentials and a consent record; does not verify login). Without consent the request is refused with consent_required.
 - POST /admin/accounts/:id/revoke {tenantId} withdraws the account: credentials are wiped, its assignments end and it cannot be re-enabled.

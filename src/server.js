@@ -16,7 +16,7 @@ const api=Fastify({logger:false,bodyLimit:65536});
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const token=r=>r.headers.authorization?.startsWith('Bearer ')?r.headers.authorization.slice(7):'';
 const uuid=s=>typeof s==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
-const {authenticate:admin,owner,write}=await registerAdminAuth(api,db,ADMIN_TOKEN);
+const {authenticate:admin,owner,write}=await registerAdminAuth(api,db,ADMIN_TOKEN,{mfaRequired:process.env.MFA_REQUIRED!=='false'});
 async function transaction(fn){const c=await db.connect();try{await c.query('BEGIN');const result=await fn(c);await c.query('COMMIT');return result;}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
 const audit=(c,t,actor,a,target)=>c.query('INSERT INTO audit(tenant_id,actor,action,target) VALUES($1,$2,$3,$4)',[t,actor,a,target]);
 api.setErrorHandler((e,r,p)=>p.code(e.statusCode===400?400:e.code==='23503'?404:500).send({error:e.statusCode===400?'invalid_request':e.code==='23503'?'not_found':'request_failed'}));

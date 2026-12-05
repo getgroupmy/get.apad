@@ -19,6 +19,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:?required}
       ADMIN_TOKEN: ${ADMIN_TOKEN:?required}
       VAULT_KEY: ${VAULT_KEY:?required}
+      MFA_REQUIRED: ${MFA_REQUIRED:-true}
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:
