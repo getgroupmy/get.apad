@@ -15,24 +15,26 @@ const hostPort=u=>u.hostname+':'+(u.port||(u.protocol==='https:'?'443':'80'));
 
 // A forward proxy for one browser context. blocked lists refused destinations.
 export async function startOriginProxy(origins){
- const blocked=[],sockets=new Set();
+ // sockets: browser-side connections and upstream connections, all destroyed on close so that a
+ // portal that never answers cannot keep the worker process alive.
+ const blocked=[],sockets=new Set(),track=s=>{sockets.add(s);s.on('close',()=>sockets.delete(s));};
  const tunnels=new Set([...origins].filter(o=>o.startsWith('https:')).map(o=>hostPort(new URL(o))));
  const server=http.createServer((req,res)=>{
   let u;try{u=new URL(req.url);}catch{return req.socket.destroy();}
   if(u.protocol!=='http:'||!origins.has(u.origin)){blocked.push(u.origin);return req.socket.destroy();}
   const headers={...req.headers};delete headers['proxy-connection'];delete headers['proxy-authorization'];
   const up=http.request({host:u.hostname,port:u.port||80,method:req.method,path:u.pathname+u.search,headers,agent:false},r=>{res.writeHead(r.statusCode,r.rawHeaders);r.pipe(res);});
-  up.on('error',()=>req.socket.destroy());req.pipe(up);
+  up.on('socket',track);up.on('error',()=>req.socket.destroy());req.pipe(up);
  });
  server.on('connect',(req,sock,head)=>{
   sock.on('error',()=>{});
   if(!tunnels.has(req.url)){blocked.push('https://'+req.url.replace(/:443$/,''));return sock.end('HTTP/1.1 403 Forbidden\r\n\r\n');}
   const i=req.url.lastIndexOf(':'),up=net.connect(Number(req.url.slice(i+1)),req.url.slice(0,i).replace(/^\[|\]$/g,''),()=>{sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');if(head?.length)up.write(head);up.pipe(sock);sock.pipe(up);});
-  up.on('error',()=>sock.destroy());sock.on('close',()=>up.destroy());
+  track(up);up.on('error',()=>sock.destroy());sock.on('close',()=>up.destroy());
  });
  // WebSocket upgrades and anything else are refused.
  server.on('upgrade',(req,sock)=>{blocked.push('(upgrade)');sock.destroy();});
- server.on('connection',s=>{sockets.add(s);s.on('close',()=>sockets.delete(s));});
+ server.on('connection',track);
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  return {url:`http://127.0.0.1:${server.address().port}`,blocked,close:()=>new Promise(r=>{for(const s of sockets)s.destroy();server.close(()=>r());})};
 }

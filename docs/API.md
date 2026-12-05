@@ -19,9 +19,9 @@ App routes use Authorization: Bearer APP_KEY.
 - GET /v1/accounts lists assigned active accounts with a consent record, and their scopes.
 - Each key (or each unknown key) may burst 30 requests, refilling at 2 per second; over that the API returns 429 rate_limited with Retry-After. Limits are per process.
 - GET /v1/lookups, POST /v1/accounts/:id/lookup {type,input} and GET /v1/jobs/:id run typed lookups through the portal worker (docs/PORTAL.md). With the default PORTAL_ADAPTER=disabled the lookup route returns 503.
-- POST /v1/accounts/:id/prepare and /submit check permission, then return 503: not implemented.
+- Submissions (prepare a draft, request it, human approval in the console, reconciliation of uncertain results): see docs/SUBMISSIONS.md. POST /v1/accounts/:id/prepare and /submit are not used and return 503.
 - GET /health reports process health only. GET /ready also checks the database (503 when unreachable); neither checks the APAD portal.
-No live submissions, and no lookups against the live APAD portal (only the test fixture adapter). Use dummy credentials for testing.
+No lookups or submissions against the live APAD portal: only the test fixture adapter exists, and submissions also need SUBMISSIONS_ENABLED=true. Use dummy credentials for testing.
 For Compose set POSTGRES_PASSWORD and DATABASE_URL with hostname db and matching URL-encoded password; generate ADMIN_TOKEN and VAULT_KEY independently. Do not expose the service publicly.
 
 The server applies db/*.sql in order at startup; every file is idempotent.
