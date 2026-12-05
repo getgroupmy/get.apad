@@ -1,0 +1,9 @@
+# Portal worker image. The Playwright base image version must match the playwright package version.
+FROM mcr.microsoft.com/playwright:v1.63.0-noble
+WORKDIR /app
+COPY package.json ./
+RUN npm install --omit=dev
+COPY src ./src
+COPY db ./db
+USER pwuser
+CMD ["node","src/worker.js"]

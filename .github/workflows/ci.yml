@@ -27,5 +27,7 @@ jobs:
         with:
           node-version: '22'
       - run: npm install
-      - run: node --check src/server.js && node --check src/static/admin.js
+      # Chromium for the worker and re-authentication tests (against a local fake portal only).
+      - run: npx playwright install --with-deps chromium
+      - run: node --check src/server.js && node --check src/worker.js && node --check scripts/reauth.js && node --check src/static/admin.js
       - run: npm test

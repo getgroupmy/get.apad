@@ -20,10 +20,28 @@ services:
       ADMIN_TOKEN: ${ADMIN_TOKEN:?required}
       VAULT_KEY: ${VAULT_KEY:?required}
       MFA_REQUIRED: ${MFA_REQUIRED:-true}
+      PORTAL_ADAPTER: ${PORTAL_ADAPTER:-disabled}
+      FIXTURE_PORTAL_URL: ${FIXTURE_PORTAL_URL:-}
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:
       db:
         condition: service_healthy
+  # Portal worker. With PORTAL_ADAPTER=disabled it exits at once; start it with
+  # `docker compose --profile worker up` once an adapter is enabled.
+  worker:
+    profiles: ["worker"]
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?required}
+      VAULT_KEY: ${VAULT_KEY:?required}
+      PORTAL_ADAPTER: ${PORTAL_ADAPTER:-disabled}
+      FIXTURE_PORTAL_URL: ${FIXTURE_PORTAL_URL:-}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
+    depends_on:
+      api:
+        condition: service_started
 volumes:
   dbdata:
