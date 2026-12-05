@@ -19,8 +19,10 @@ test('console sessions and tenant isolation against PostgreSQL',{skip:!process.e
  await req('/admin/users',{method:'POST',body:{username:'viewer-'+suffix,password,role:'viewer',tenantId:a.id}});
  const login=async role=>(await req('/admin/session/login',{method:'POST',body:{username:role+'-'+suffix,password},token:''})).token;
  const op=await login('operator'),viewer=await login('viewer');
- const account=await req('/admin/accounts',{method:'POST',token:op,body:{tenantId:a.id,label:'Test account',username:'dummy',password:'dummy'}});
- await req('/admin/accounts',{method:'POST',token:op,body:{tenantId:b.id,label:'Denied',username:'dummy',password:'dummy'},status:403});
+ const consent={consent:true,consentReference:'Test authorisation'};
+ await req('/admin/accounts',{method:'POST',token:op,body:{tenantId:a.id,label:'No consent',username:'dummy',password:'dummy'},status:400});
+ const account=await req('/admin/accounts',{method:'POST',token:op,body:{tenantId:a.id,label:'Test account',username:'dummy',password:'dummy',...consent}});
+ await req('/admin/accounts',{method:'POST',token:op,body:{tenantId:b.id,label:'Denied',username:'dummy',password:'dummy',...consent},status:403});
  await req('/admin/apps',{method:'POST',token:viewer,body:{tenantId:a.id,name:'Denied'},status:403});
  await req('/admin/users',{token:op,status:403});
  const app=await req('/admin/apps',{method:'POST',token:op,body:{tenantId:a.id,name:'App'}});
@@ -29,6 +31,29 @@ test('console sessions and tenant isolation against PostgreSQL',{skip:!process.e
  await req('/v1/accounts/'+account.id+'/submit',{method:'POST',token:app.key,status:403});
  await req('/v1/accounts/'+account.id+'/lookup',{method:'POST',token:app.key,status:503});
  const snapshot=await req('/admin/snapshot',{token:viewer});assert.deepEqual(snapshot.tenants.map(x=>x.id),[a.id]);assert.equal(snapshot.accounts[0].credential_ciphertext,undefined);assert.equal(snapshot.apps[0].key_hash,undefined);assert.equal(snapshot.audit.find(x=>x.action==='account.create').actor,'operator-'+suffix);
+ assert.equal(snapshot.accounts[0].consent_by,'operator-'+suffix);
+ // API key rotation: old key stops at once, new key works; viewers and other tenants cannot rotate.
+ await req('/admin/apps/'+app.id+'/rotate',{method:'POST',token:viewer,body:{tenantId:a.id},status:403});
+ await req('/admin/apps/'+app.id+'/rotate',{method:'POST',body:{tenantId:b.id},status:404});
+ const rotated=await req('/admin/apps/'+app.id+'/rotate',{method:'POST',token:op,body:{tenantId:a.id}});
+ await req('/v1/accounts',{token:app.key,status:401});assert.equal((await req('/v1/accounts',{token:rotated.key})).length,1);
+ // Account revocation: credentials wiped, assignments end and cannot be re-enabled.
+ await req('/admin/accounts/'+account.id+'/revoke',{method:'POST',token:op,body:{tenantId:a.id}});
+ assert.equal((await req('/v1/accounts',{token:rotated.key})).length,0);
+ await req('/v1/accounts/'+account.id+'/lookup',{method:'POST',token:rotated.key,status:403});
+ await req('/admin/grants',{method:'PUT',token:op,body:{tenantId:a.id,accountId:account.id,appId:app.id,permissions:['lookup']},status:409});
+ await req('/admin/accounts/'+account.id+'/revoke',{method:'POST',token:op,body:{tenantId:a.id},status:404});
+ {const c=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL});const row=(await c.query('SELECT credential_ciphertext,active FROM accounts WHERE id=$1',[account.id])).rows[0];assert.deepEqual(row,{credential_ciphertext:'',active:false});
+ // Audit records are append-only and hash-chained; a change made with the guard disabled is detected.
+  await assert.rejects(c.query("UPDATE audit SET actor='x' WHERE target=$1",[account.id]),/append-only/);await assert.rejects(c.query('DELETE FROM audit'),/append-only/);
+  assert.equal((await req('/admin/audit/verify')).ok,true);
+  const victim=(await c.query("SELECT id,actor FROM audit WHERE action='account.revoke' AND target=$1",[account.id])).rows[0];
+  const edit=async v=>{await c.query('ALTER TABLE audit DISABLE TRIGGER audit_no_change');try{await c.query('UPDATE audit SET actor=$1 WHERE id=$2',[v,victim.id]);}finally{await c.query('ALTER TABLE audit ENABLE TRIGGER audit_no_change');}};
+  await edit('someone-else');try{const v=await req('/admin/audit/verify');assert.equal(v.ok,false);assert.equal(v.brokenAt,String(victim.id));}finally{await edit(victim.actor);}
+  assert.equal((await req('/admin/audit/verify')).ok,true);await req('/admin/audit/verify',{token:op,status:403});await c.end();}
+ // API client revocation and per-key rate limiting.
+ await req('/admin/apps/'+app.id+'/revoke',{method:'POST',token:op,body:{tenantId:a.id}});await req('/v1/accounts',{token:rotated.key,status:401});
+ const statuses=[];for(let i=0;i<35;i++)statuses.push((await fetch(base+'/v1/accounts',{headers:{Authorization:'Bearer not-a-key-'+suffix}})).status);assert.ok(statuses.includes(429),'rate limit applies');
  await req('/admin/users/'+user.id+'/revoke',{method:'POST'});await req('/admin/snapshot',{token:op,status:401});
  await req('/admin/session/logout',{method:'POST',token:viewer});await req('/admin/snapshot',{token:viewer,status:401});
 });
