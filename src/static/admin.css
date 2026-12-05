@@ -100,3 +100,7 @@ fieldset label { display:inline-flex; gap:6px; margin:4px 12px 4px 0; align-item
   .card td > .btn { justify-self:start; }
   #message { top:6px; }
 }
+/* Two-step sign-in QR code: dark modules on white in both themes so phone cameras can read it. */
+.qr { background:#fff; padding:12px; border-radius:10px; border:1px solid var(--line); width:220px; max-width:100%; margin:8px 0 4px; }
+.qr svg { display:block; width:100%; height:auto; }
+#mfasetup ol { padding-left:20px; } #mfasetup li { margin:4px 0; }
