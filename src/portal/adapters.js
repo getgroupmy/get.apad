@@ -9,6 +9,14 @@
 //   lookups: {type: {description, input, output, run(page,input)}}. input/output are schemas
 //     (src/portal/schema.js). run returns {signedIn:false} when the portal asks for sign-in, or
 //     {signedIn:true,record} where record is checked against output before anyone sees it.
+//   submissions: {type: {description, payload, receipt, submit(page,payload,{reference}), reconcile(page,{reference})}}.
+//     reference is the gateway's own submission id, entered in the portal where it allows a client
+//     reference so that an uncertain submission can be found again. submit returns:
+//       {signedIn:false}                      only if it is CERTAIN nothing was sent (checked before submitting)
+//       {signedIn:true,outcome:'accepted',receipt}
+//       {signedIn:true,outcome:'rejected',reason}  the portal refused it; nothing was recorded
+//     Anything else, including any error or timeout, is treated as an uncertain outcome.
+//     reconcile is read-only and returns {signedIn:false} or {signedIn:true,found,receipt}.
 import {parseOrigins} from './origins.js';
 
 // The fixture's selectors and lookup types belong to test/fixtures/fake-portal.js, not to APAD.
@@ -42,6 +50,39 @@ function fixtureAdapter(baseUrl){
     },
    },
   },
+  submissions:{
+   'fixture.application':{
+    description:'Test-only application on the fixture portal.',
+    payload:{
+     applicant:{type:'string',pattern:/^[A-Za-z][A-Za-z .'-]{0,79}$/,maxLength:80,description:'Applicant name'},
+     vehicles:{type:'integer',min:1,max:50,description:'Number of vehicles'},
+     startDate:{type:'date',description:'Start date'},
+    },
+    receipt:{receiptNumber:{type:'string',pattern:/^APP-\d{5}$/,maxLength:9}},
+    async submit(page,payload,{reference}){
+     await page.goto(base.origin+'/applications/new',{waitUntil:'domcontentloaded'});
+     // Not signed in: the form was never reached, so nothing can have been sent.
+     if(!(await isSignedIn(page)))return {signedIn:false};
+     await page.fill('#applicant',payload.applicant);await page.fill('#vehicles',String(payload.vehicles));
+     await page.fill('#start',payload.startDate);await page.fill('#yourref',reference);
+     await Promise.all([page.waitForURL('**/applications',{waitUntil:'domcontentloaded',timeout:0}),page.click('#submit')]);
+     const rejected=page.locator('[data-fixture="rejected"]');
+     if(await rejected.count())return {signedIn:true,outcome:'rejected',reason:await rejected.getAttribute('data-reason')};
+     const receipt=page.locator('[data-fixture="receipt"]');
+     if(await receipt.count())return {signedIn:true,outcome:'accepted',receipt:{receiptNumber:(await receipt.textContent()).trim()}};
+     throw Error('unrecognised_response');
+    },
+    async reconcile(page,{reference}){
+     const url=new URL('/applications',base);url.searchParams.set('yourref',reference);
+     await page.goto(url.href,{waitUntil:'domcontentloaded'});
+     if(!(await isSignedIn(page)))return {signedIn:false};
+     if(await page.locator('[data-fixture="not-found"]').count())return {signedIn:true,found:false};
+     const receipt=page.locator('[data-fixture="receipt"]');
+     if(await receipt.count())return {signedIn:true,found:true,receipt:{receiptNumber:(await receipt.textContent()).trim()}};
+     throw Error('unrecognised_response');
+    },
+   },
+  },
  };
 }
 
@@ -52,4 +93,4 @@ export function loadAdapter(name=process.env.PORTAL_ADAPTER||'disabled',config={
 }
 
 // What the console and the re-authentication helper may know: no secrets.
-export const describe=a=>a?{adapter:a.name,baseUrl:a.baseUrl,loginUrl:a.loginUrl,origins:[...a.origins],lookups:Object.keys(a.lookups||{})}:{adapter:'disabled',origins:[],lookups:[]};
+export const describe=a=>a?{adapter:a.name,baseUrl:a.baseUrl,loginUrl:a.loginUrl,origins:[...a.origins],lookups:Object.keys(a.lookups||{}),submissions:Object.keys(a.submissions||{})}:{adapter:'disabled',origins:[],lookups:[],submissions:[]};

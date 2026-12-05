@@ -7,6 +7,12 @@ import {randomBytes} from 'node:crypto';
 const listen=server=>new Promise(res=>server.listen(0,'127.0.0.1',()=>res(server.address().port)));
 const esc=s=>String(s).replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`);
 
+// Fixture applications (invented): applicant names that trigger special behaviour.
+//  REJECT: the portal refuses the form (nothing recorded).
+//  SLOW:   the portal records the application, then answers too late (the gateway cannot tell).
+//  LOST:   the portal records nothing and never answers.
+export const FIXTURE_SLOW_MS=4000;
+
 // Fixture records. BROKEN renders a status the adapter's output schema does not allow;
 // AWAY redirects the browser to another origin.
 export const FIXTURE_RECORDS={
@@ -17,7 +23,7 @@ export const FIXTURE_RECORDS={
 };
 
 export async function startFakePortal({username='fixture-user',password='fixture-pass'}={}){
- const sessions=new Set(),beacons=[],lookups=[];let homeHits=0;
+ const sessions=new Set(),beacons=[],lookups=[],applications=[];let homeHits=0;
  // A second origin the portal pages try to contact; the gateway must block it.
  const other=createServer((req,res)=>{beacons.push(req.url);res.end('ok');});const otherPort=await listen(other);
  const otherUrl=`http://127.0.0.1:${otherPort}`;
@@ -29,6 +35,28 @@ export async function startFakePortal({username='fixture-user',password='fixture
   if(req.method==='GET'&&url.pathname==='/login')return html('<form method="post" action="/login"><input name="u" id="u"><input name="p" id="p" type="password"><button id="go">Sign in</button></form>');
   if(req.method==='POST'&&url.pathname==='/login'){let b='';req.on('data',d=>b+=d);req.on('end',()=>{const f=new URLSearchParams(b);if(f.get('u')===username&&f.get('p')===password){const s=randomBytes(16).toString('hex');sessions.add(s);res.writeHead(303,{'Set-Cookie':`sid=${s}; Path=/; HttpOnly; SameSite=Lax`,Location:'/home'});return res.end();}html('<p id="error">Wrong details</p>',401);});return;}
   if(url.pathname==='/home'){homeHits++;if(signedIn)return html(`<main data-fixture="signed-in">Signed in</main><img src="${otherUrl}/beacon?leak=1">`);return toLogin();}
+  if(url.pathname==='/applications/new'){
+   if(!signedIn)return toLogin();
+   return html('<main data-fixture="signed-in"><form method="post" action="/applications"><input id="applicant" name="applicant"><input id="vehicles" name="vehicles"><input id="start" name="start" type="date"><input id="yourref" name="yourref"><button id="submit">Submit application</button></form></main>');
+  }
+  if(req.method==='POST'&&url.pathname==='/applications'){
+   if(!signedIn)return toLogin();
+   let b='';req.on('data',d=>b+=d);req.on('end',()=>{
+    const f=new URLSearchParams(b),applicant=f.get('applicant')||'',yourref=f.get('yourref')||'';
+    if(applicant==='LOST')return; // never answers, records nothing
+    if(applicant==='REJECT'||!/^\d+$/.test(f.get('vehicles')||''))return html('<main data-fixture="signed-in"><p data-fixture="rejected" data-reason="invalid_applicant">Application refused</p></main>',422);
+    const receipt='APP-'+String(applications.length+1).padStart(5,'0');
+    applications.push({receipt,applicant,vehicles:Number(f.get('vehicles')),start:f.get('start'),yourref});
+    const done=()=>html(`<main data-fixture="signed-in"><p data-fixture="receipt">${esc(receipt)}</p></main>`);
+    if(applicant==='SLOW')return setTimeout(done,FIXTURE_SLOW_MS);
+    done();
+   });return;
+  }
+  if(url.pathname==='/applications'){
+   if(!signedIn)return toLogin();
+   const ref=url.searchParams.get('yourref')||'',hit=applications.find(a=>a.yourref&&a.yourref===ref);
+   return html('<main data-fixture="signed-in">'+(hit?`<p data-fixture="receipt">${esc(hit.receipt)}</p>`:'<p data-fixture="not-found">No application</p>')+'</main>');
+  }
   if(url.pathname==='/records'){
    if(!signedIn)return toLogin();
    const ref=url.searchParams.get('ref')||'';lookups.push(ref);
@@ -40,6 +68,6 @@ export async function startFakePortal({username='fixture-user',password='fixture
   res.writeHead(404);res.end();
  });
  const port=await listen(server);
- return {url:`http://127.0.0.1:${port}`,otherUrl,username,password,beacons,lookups,get homeHits(){return homeHits;},
+ return {url:`http://127.0.0.1:${port}`,otherUrl,username,password,beacons,lookups,applications,get homeHits(){return homeHits;},
   expireAll(){sessions.clear();},close(){server.close();other.close();}};
 }

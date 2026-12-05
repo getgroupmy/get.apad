@@ -46,6 +46,9 @@
   .thumb { width:56px; height:40px; object-fit:cover; border-radius:6px; border:1px solid var(--line); }
   dl { display:grid; grid-template-columns:max-content 1fr; gap:4px 16px; margin:0; } dt { color:var(--mute); } dd { margin:0; word-break:break-word; }
   nav button { white-space:nowrap; }
+  /* Medium widths: keep all tabs and Sign out on one row. */
+  @media (min-width:761px) and (max-width:1400px) { header { gap:10px; } nav button { padding:8px 8px; } #whoami, #health { font-size:12px; } }
+  #subreview h2 + dl + h2, #subdetail + h2 { margin-top:16px; }
   /* Phones: nothing may be wider than the screen. The tabs wrap so every one stays visible,
      and the counters line up three to a row. */
   @media (max-width: 760px) {

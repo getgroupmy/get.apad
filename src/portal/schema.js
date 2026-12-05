@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 // Typed lookup inputs and outputs. Each lookup declares a flat object schema; the gateway validates
 // what API clients send before queueing, and what the adapter read from the portal before returning
 // it. A result that does not match its schema is never returned: it usually means the portal page
@@ -35,3 +36,13 @@ export function describeSchema(schema){
 }
 
 export const describeLookups=adapter=>Object.entries(adapter?.lookups||{}).map(([type,l])=>({type,description:l.description,input:describeSchema(l.input),output:describeSchema(l.output)}));
+
+// Canonical JSON (keys sorted at every level) and its SHA-256, so the same payload always has the
+// same hash regardless of key order. The hash is what a person approves.
+export function canonicalJson(v){
+ if(Array.isArray(v))return '['+v.map(canonicalJson).join(',')+']';
+ if(v&&typeof v==='object')return '{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonicalJson(v[k])).join(',')+'}';
+ return JSON.stringify(v);
+}
+export const payloadHash=v=>createHash('sha256').update(canonicalJson(v)).digest('hex');
+export const describeSubmissions=adapter=>Object.entries(adapter?.submissions||{}).map(([type,s])=>({type,description:s.description,payload:describeSchema(s.payload),receipt:describeSchema(s.receipt)}));

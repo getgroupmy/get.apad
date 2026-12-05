@@ -27,8 +27,8 @@ with an authorised test account. No selectors are invented.
 - **Session expiry.** If the portal no longer shows a signed-in page, the job ends `needs_reauth`,
   the session is marked "Sign-in needed" and the console asks a person to sign in again.
 
-Job types: `session_check` (console only) and `lookup` (API clients with the lookup scope).
-Submissions come in a later milestone.
+Job types: `session_check` (console only), `lookup` (API clients with the lookup scope), `submit` and
+`reconcile` (see docs/SUBMISSIONS.md).
 
 ## Typed lookups
 An adapter declares each lookup it supports with a typed input and output schema

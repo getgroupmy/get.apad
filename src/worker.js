@@ -7,12 +7,12 @@ import {randomBytes} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {chromium} from 'playwright';
 import {seal,unseal} from './vault.js';
-import {claim,finish,renew,expireLeases,purgeResults,JOB_SCOPE} from './jobs.js';
+import {claim,finish,renew,expireLeases,purgeResults,markUncertain,JOB_SCOPE} from './jobs.js';
 import {permits} from './policy.js';
 import {loadAdapter} from './portal/adapters.js';
 import {filterState} from './portal/origins.js';
-import {sessionContext,jobContext} from './portal/session.js';
-import {validate} from './portal/schema.js';
+import {sessionContext,jobContext,submissionContext,receiptContext} from './portal/session.js';
+import {validate,payloadHash} from './portal/schema.js';
 import {isolatedContext} from './portal/guard.js';
 
 const JOB_TIMEOUT_MS=Number(process.env.WORKER_JOB_TIMEOUT_MS||60000);
@@ -37,6 +37,7 @@ function withTimeout(promise,ms){let timer;return Promise.race([promise,new Prom
 const fail=(db,job,worker,error,result=null)=>finish(db,job.id,worker,{status:'failed',error,result});
 
 export async function runJob({db,browser,adapter,worker},job){
+ if(job.kind==='submit'||job.kind==='reconcile')return runSubmissionJob({db,browser,adapter,worker},job);
  const lease=setInterval(()=>renew(db,job.id,worker).catch(()=>{}),30000);
  let guard;
  try{
@@ -85,6 +86,100 @@ export async function runJob({db,browser,adapter,worker},job){
   if(e?.message==='job_timeout')return fail(db,job,worker,'job_timeout');
   return fail(db,job,worker,'portal_error'+(e?.name&&e.name!=='Error'?': '+String(e.name).slice(0,40):''));
  }finally{clearInterval(lease);await guard?.close().catch(()=>{});}
+}
+
+// Stored session for the job's account, sealed to that account; null if none.
+async function loadSession(db,adapter,job){
+ const s=await db.query('SELECT state_ciphertext FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2',[job.tenant_id,job.account_id]);
+ return s.rowCount?filterState(JSON.parse(unseal(s.rows[0].state_ciphertext,sessionContext(job.tenant_id,job.account_id))),adapter.origins):null;
+}
+const markNeedsReauth=(db,job)=>db.query("UPDATE browser_sessions SET status='needs_reauth',checked_at=now() WHERE tenant_id=$1 AND account_id=$2",[job.tenant_id,job.account_id]);
+async function saveSession(db,adapter,job,context){
+ const fresh=filterState(await context.storageState(),adapter.origins);
+ await db.query("UPDATE browser_sessions SET state_ciphertext=$3,status='valid',checked_at=now() WHERE tenant_id=$1 AND account_id=$2",[job.tenant_id,job.account_id,seal(JSON.stringify(fresh),sessionContext(job.tenant_id,job.account_id))]);
+}
+const REASON=/^[a-z_]{1,40}$/;
+
+// Submissions. The rule throughout: once the submission is marked 'submitting', any outcome the
+// worker cannot prove is 'uncertain', and an uncertain submission is never sent again. It is only
+// reconciled: searched for on the portal, read-only.
+async function runSubmissionJob({db,browser,adapter,worker},job){
+ const lease=setInterval(()=>renew(db,job.id,worker).catch(()=>{}),30000);
+ const ids={tenantId:job.tenant_id,accountId:job.account_id,submissionId:job.submission_id};
+ const setSub=(status,fields={},from)=>db.query(`UPDATE submissions SET status=$3,error=$4,receipt_ciphertext=COALESCE($5,receipt_ciphertext),updated_at=now() WHERE tenant_id=$1 AND id=$2 AND status=$6 RETURNING id`,[job.tenant_id,job.submission_id,status,fields.error??null,fields.receipt??null,from]);
+ let guard,sent=false;
+ try{
+  const sub=(await db.query('SELECT * FROM submissions WHERE tenant_id=$1 AND id=$2',[job.tenant_id,job.submission_id])).rows[0];
+  const def=adapter.submissions?.[sub?.type];
+  if(job.kind==='submit'){
+   // Nothing has been sent yet: every refusal here leaves the submission not_submitted.
+   const notSent=async error=>{await setSub('not_submitted',{error},'approved');return fail(db,job,worker,error);};
+   if(!sub||sub.status!=='approved')return fail(db,job,worker,'invalid_state');
+   if(process.env.SUBMISSIONS_ENABLED!=='true')return notSent('submissions_disabled');
+   const denied=await stillAllowed(db,job);if(denied)return notSent(denied);
+   if(!def)return notSent('unknown_submission_type');
+   if(!sub.payload_ciphertext)return notSent('payload_missing');
+   // The payload must still be exactly what the person approved.
+   const v=validate(def.payload,JSON.parse(unseal(sub.payload_ciphertext,submissionContext(job.tenant_id,sub.id))));
+   if(!v.ok||payloadHash(v.value)!==sub.payload_hash||sub.approved_hash!==sub.payload_hash)return notSent('integrity_check_failed');
+   const storageState=await loadSession(db,adapter,job);
+   if(!storageState){await setSub('not_submitted',{error:'no_session'},'approved');return finish(db,job.id,worker,{status:'needs_reauth',error:'no_session'});}
+   guard=await isolatedContext(browser,adapter.origins,{storageState});
+   // Point of no return: from here on, failure means 'uncertain'.
+   if(!(await setSub('submitting',{},'approved')).rowCount)return fail(db,job,worker,'invalid_state');
+   sent=true;
+   let out;
+   try{out=await withTimeout(def.submit(guard.page,v.value,{reference:sub.id}),JOB_TIMEOUT_MS);}
+   catch(e){const error=guard.navigationBlocked()||guard.redirectBlocked?'navigation_blocked':e?.message==='job_timeout'?'job_timeout':'portal_error';return failUncertain(db,job,worker,ids,error,{blockedOrigins:guard.blocked});}
+   const result={blockedOrigins:guard.blocked};
+   if(guard.navigationBlocked()||guard.redirectBlocked){return failUncertain(db,job,worker,ids,'navigation_blocked',result);}
+   if(out?.signedIn===false){await setSub('not_submitted',{error:'not_signed_in'},'submitting');await markNeedsReauth(db,job);return finish(db,job.id,worker,{status:'needs_reauth',error:'not_signed_in',result});}
+   if(out?.outcome==='rejected'){const reason=REASON.test(out.reason||'')?out.reason:'rejected';await setSub('rejected',{error:reason},'submitting');await saveSession(db,adapter,job,guard.context);return fail(db,job,worker,'rejected: '+reason,result);}
+   const receipt=out?.outcome==='accepted'?validate(def.receipt,out.receipt):{ok:false};
+   if(!receipt.ok){return failUncertain(db,job,worker,ids,'unreadable_response',result);}
+   await setSub('submitted',{receipt:seal(JSON.stringify(receipt.value),receiptContext(job.tenant_id,sub.id))},'submitting');
+   await saveSession(db,adapter,job,guard.context);
+   return finish(db,job.id,worker,{status:'succeeded',result});
+  }
+  // reconcile: read-only. Only an uncertain submission is reconciled.
+  if(!sub||sub.status!=='uncertain')return fail(db,job,worker,'invalid_state');
+  const denied=await stillAllowed(db,job);if(denied)return fail(db,job,worker,denied);
+  if(!def)return fail(db,job,worker,'unknown_submission_type');
+  const storageState=await loadSession(db,adapter,job);
+  if(!storageState)return finish(db,job.id,worker,{status:'needs_reauth',error:'no_session'});
+  guard=await isolatedContext(browser,adapter.origins,{storageState});
+  let out;
+  try{out=await withTimeout(def.reconcile(guard.page,{reference:sub.id}),JOB_TIMEOUT_MS);}
+  catch(e){return fail(db,job,worker,guard.navigationBlocked()||guard.redirectBlocked?'navigation_blocked':e?.message==='job_timeout'?'job_timeout':'portal_error');}
+  if(guard.navigationBlocked()||guard.redirectBlocked)return fail(db,job,worker,'navigation_blocked');
+  if(out?.signedIn===false){await markNeedsReauth(db,job);return finish(db,job.id,worker,{status:'needs_reauth',error:'not_signed_in'});}
+  if(out?.found===true){
+   const receipt=validate(def.receipt,out.receipt);
+   if(!receipt.ok)return fail(db,job,worker,'unreadable_response');
+   await setSub('submitted',{receipt:seal(JSON.stringify(receipt.value),receiptContext(job.tenant_id,sub.id)),error:'confirmed_by_reconciliation'},'uncertain');
+  }else if(out?.found===false){
+   // Not on the portal: nothing was recorded. It is NOT resent; a person may approve it again.
+   await setSub('not_submitted',{error:'not_found_on_portal'},'uncertain');
+  }else return fail(db,job,worker,'unreadable_response');
+  await saveSession(db,adapter,job,guard.context);
+  return finish(db,job.id,worker,{status:'succeeded',result:{found:out.found}});
+ }catch(e){
+  // After the point of no return an unexpected error is an unknown outcome.
+  if(sent)return failUncertain(db,job,worker,ids,e?.message==='job_timeout'?'job_timeout':'portal_error').catch(()=>{});
+  return fail(db,job,worker,e?.message==='job_timeout'?'job_timeout':'portal_error'+(e?.name&&e.name!=='Error'?': '+String(e.name).slice(0,40):''));
+ }finally{clearInterval(lease);await guard?.close().catch(()=>{});}
+}
+
+// Ends a submit job and marks its submission uncertain in one transaction: the job must stop being
+// active before the reconciliation job for the same submission can be queued.
+async function failUncertain(db,job,worker,ids,error,result=null){
+ const c=await db.connect();
+ try{
+  await c.query('BEGIN');
+  const ok=await finish(c,job.id,worker,{status:'failed',error,result});
+  await markUncertain(c,ids,error);
+  await c.query('COMMIT');return ok;
+ }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
 }
 
 async function main(){
