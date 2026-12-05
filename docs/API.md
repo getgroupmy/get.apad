@@ -13,12 +13,13 @@ Admin routes use Authorization: Bearer with ADMIN_TOKEN or a console session tok
 - POST /admin/apps/:id/rotate {tenantId} returns a new one-time key; the old key stops working immediately.
 - POST /admin/apps/:id/revoke {tenantId} disables the client and its key permanently.
 - PUT /admin/grants {tenantId,accountId,appId,permissions:["lookup","prepare","submit"],active:true} (409 not_active for a revoked account or client, or an account without consent)
+- PUT /admin/grants/batch {tenantId,changes:[{accountId,appId,permissions}]} applies up to 500 changes in one transaction; empty permissions end an assignment. Any invalid change rejects the whole batch (400 invalid_grant, 404 not_found outside the tenant, 409 not_active for new access to a revoked or unconsented account or a revoked client).
 - GET /admin/audit/verify (owners) recomputes the audit hash chain: {ok,checked,unchained,brokenAt,head}.
 App routes use Authorization: Bearer APP_KEY.
 - GET /v1/accounts lists assigned active accounts with a consent record, and their scopes.
 - Each key (or each unknown key) may burst 30 requests, refilling at 2 per second; over that the API returns 429 rate_limited with Retry-After. Limits are per process.
 - POST /v1/accounts/:id/:scope checks permission, then returns 503 because live portal adapter is disabled.
-- GET /health reports process health, not database or portal readiness.
+- GET /health reports process health only. GET /ready also checks the database (503 when unreachable); neither checks the APAD portal.
 No live submissions or lookups implemented. Use dummy credentials for testing.
 For Compose set POSTGRES_PASSWORD and DATABASE_URL with hostname db and matching URL-encoded password; generate ADMIN_TOKEN and VAULT_KEY independently. Do not expose the service publicly.
 

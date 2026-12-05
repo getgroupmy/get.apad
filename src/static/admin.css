@@ -104,3 +104,26 @@ fieldset label { display:inline-flex; gap:6px; margin:4px 12px 4px 0; align-item
 .qr { background:#fff; padding:12px; border-radius:10px; border:1px solid var(--line); width:220px; max-width:100%; margin:8px 0 4px; }
 .qr svg { display:block; width:100%; height:auto; }
 #mfasetup ol { padding-left:20px; } #mfasetup li { margin:4px 0; }
+/* Status labels: coloured pill plus optional muted detail. */
+.status { display:inline-flex; flex-wrap:wrap; align-items:center; gap:4px 8px; }
+td.empty { text-align:center; padding:18px 10px; }
+/* Assignment grid: accounts down, API clients across, one tick per permission. */
+.matrix-wrap { overflow-x:auto; }
+.matrix th, .matrix td { white-space:nowrap; }
+.matrix tbody th { font-size:15px; text-transform:none; letter-spacing:0; color:var(--ink); font-weight:600; }
+.scopes { display:flex; flex-direction:column; gap:2px; }
+.scopes label { display:inline-flex; align-items:center; gap:6px; margin:0; font-size:13px; color:var(--ink); cursor:pointer; }
+.scopes input { width:auto; margin:0; }
+.matrix td.changed { background:color-mix(in srgb, var(--info) 12%, transparent); box-shadow:inset 3px 0 0 var(--info); }
+.savebar { position:sticky; bottom:8px; margin-top:12px; padding:10px 12px; background:var(--card); border:1px solid var(--info); border-radius:10px; box-shadow:0 4px 16px rgb(0 0 0 / .12); }
+#matrixcount { font-weight:600; color:var(--info); }
+/* Needs attention list. */
+.attention { list-style:none; margin:0; padding:0; }
+.attention li { display:flex; gap:12px; align-items:center; justify-content:space-between; padding:10px 12px; border:1px solid var(--line); border-left:4px solid var(--mute); border-radius:8px; margin-bottom:8px; }
+.attention li.review { border-left-color:var(--warn); } .attention li.created { border-left-color:var(--info); } .attention li.ok { border-left-color:var(--ok); }
+@media (max-width:760px) {
+  .card tbody th { display:block; padding:8px 0 4px; border-bottom:1px solid var(--line); }
+  .matrix th, .matrix td { white-space:normal; }
+  .card td.empty { display:block; } .card td.empty::before { content:none; }
+  .attention li { flex-direction:column; align-items:flex-start; }
+}

@@ -53,6 +53,20 @@ test('console sessions and tenant isolation against PostgreSQL',{skip:!process.e
  const visible=await req('/v1/accounts',{token:app.key});assert.equal(visible.length,1);assert.equal(visible[0].id,account.id);
  await req('/v1/accounts/'+account.id+'/submit',{method:'POST',token:app.key,status:403});
  await req('/v1/accounts/'+account.id+'/lookup',{method:'POST',token:app.key,status:503});
+ // Many-to-many batch editing: all or nothing, tenant-checked, viewers refused.
+ {const acc2=await req('/admin/accounts',{method:'POST',token:op,body:{tenantId:a.id,label:'Second',username:'dummy',password:'dummy',...consent}});const app2=await req('/admin/apps',{method:'POST',token:op,body:{tenantId:a.id,name:'App 2'}});
+  const batch=(changes,opts={})=>req('/admin/grants/batch',{method:'PUT',token:op,body:{tenantId:a.id,changes},...opts});
+  await req('/admin/grants/batch',{method:'PUT',token:viewerAgain,body:{tenantId:a.id,changes:[{accountId:acc2.id,appId:app2.id,permissions:['lookup']}]},status:403});
+  await batch([{accountId:acc2.id,appId:app2.id,permissions:['lookup']},{accountId:acc2.id,appId:app2.id,permissions:[]}],{status:400});
+  await batch([{accountId:acc2.id,appId:app2.id,permissions:['delete']}],{status:400});
+  await batch([{accountId:acc2.id,appId:app2.id,permissions:['lookup']},{accountId:acc2.id,appId:b.id,permissions:['lookup']}],{status:404});
+  assert.equal((await req('/v1/accounts',{token:app2.key})).length,0,'nothing applied when one change fails');
+  assert.deepEqual(await batch([{accountId:account.id,appId:app.id,permissions:['lookup','prepare']},{accountId:acc2.id,appId:app2.id,permissions:['lookup']},{accountId:account.id,appId:app2.id,permissions:['prepare']}]),{updated:3});
+  assert.deepEqual((await req('/v1/accounts',{token:app2.key})).map(x=>x.label).sort(),['Second','Test account']);
+  assert.deepEqual((await req('/v1/accounts',{token:app.key}))[0].scopes,['lookup','prepare']);
+  await batch([{accountId:account.id,appId:app2.id,permissions:[]}]);assert.deepEqual((await req('/v1/accounts',{token:app2.key})).map(x=>x.label),['Second']);
+  await req('/admin/accounts/'+acc2.id+'/revoke',{method:'POST',token:op,body:{tenantId:a.id}});await batch([{accountId:acc2.id,appId:app2.id,permissions:['lookup']}],{status:409});
+  assert.deepEqual(await req('/ready',{token:''}),{status:'ready',database:'ok',liveAutomation:false});}
  const snapshot=await req('/admin/snapshot',{token:viewerAgain});assert.deepEqual(snapshot.tenants.map(x=>x.id),[a.id]);assert.equal(snapshot.accounts[0].credential_ciphertext,undefined);assert.equal(snapshot.apps[0].key_hash,undefined);assert.equal(snapshot.audit.find(x=>x.action==='account.create').actor,'operator-'+suffix);
  assert.equal(snapshot.accounts[0].consent_by,'operator-'+suffix);
  // API key rotation: old key stops at once, new key works; viewers and other tenants cannot rotate.
