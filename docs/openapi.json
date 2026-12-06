@@ -25,6 +25,9 @@
   },
   {
    "name": "Submissions"
+  },
+  {
+   "name": "Usage"
   }
  ],
  "paths": {
@@ -136,7 +139,7 @@
    "post": {
     "operationId": "lookup",
     "summary": "Queue a lookup",
-    "description": "Validates the input against the lookup's schema and queues a job for the portal worker. Needs the `lookup` permission on the account. Poll GET /v1/jobs/{jobId} or wait for the `lookup.finished` webhook.",
+    "description": "Validates the input against the lookup's schema and queues a job for the portal worker. Needs the `lookup` permission on the account. Poll GET /v1/jobs/{jobId} or wait for the `lookup.finished` webhook. Each accepted lookup counts towards the monthly lookup quotas that apply (see GET /v1/usage).",
     "tags": [
      "Lookups"
     ],
@@ -160,6 +163,21 @@
            "const": "queued"
           }
          }
+        }
+       }
+      },
+      "headers": {
+       "X-GetApad-Quota-Remaining": {
+        "description": "Present when a quota applies: how many more of this kind may be requested this month under the tightest applicable quota.",
+        "schema": {
+         "type": "integer"
+        }
+       },
+       "X-GetApad-Quota-Reset": {
+        "description": "Present with X-GetApad-Quota-Remaining: when the month ends.",
+        "schema": {
+         "type": "string",
+         "format": "date-time"
         }
        }
       }
@@ -215,7 +233,7 @@
       }
      },
      "429": {
-      "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
+      "description": "`rate_limited`: retry after the number of seconds in Retry-After. `quota_exceeded`: the monthly lookup quota is used up (see `scope`, `limit`, `resetsAt`); Retry-After counts to the end of the month and nothing was counted. `queue_full`: the account already has 5 jobs waiting.",
       "headers": {
        "Retry-After": {
         "schema": {
@@ -353,7 +371,7 @@
       "name": "jobId",
       "in": "path",
       "required": true,
-      "description": "Job id from POST \u2026/lookup",
+      "description": "Job id from POST …/lookup",
       "schema": {
        "type": "string",
        "format": "uuid"
@@ -650,7 +668,7 @@
    "post": {
     "operationId": "requestSubmission",
     "summary": "Ask for approval",
-    "description": "Moves a draft to `pending_approval`. Quote the payload hash you are asking to send; a named person must approve that exact hash in the console before anything goes to the portal. Needs the `submit` permission.",
+    "description": "Moves a draft to `pending_approval`. Quote the payload hash you are asking to send; a named person must approve that exact hash in the console before anything goes to the portal. Needs the `submit` permission. A request counts towards the monthly submission quotas that apply; drafts do not.",
     "tags": [
      "Submissions"
     ],
@@ -661,6 +679,21 @@
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/Submission"
+        }
+       }
+      },
+      "headers": {
+       "X-GetApad-Quota-Remaining": {
+        "description": "Present when a quota applies: how many more of this kind may be requested this month under the tightest applicable quota.",
+        "schema": {
+         "type": "integer"
+        }
+       },
+       "X-GetApad-Quota-Reset": {
+        "description": "Present with X-GetApad-Quota-Remaining: when the month ends.",
+        "schema": {
+         "type": "string",
+         "format": "date-time"
         }
        }
       }
@@ -716,7 +749,7 @@
       }
      },
      "429": {
-      "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
+      "description": "`rate_limited`: retry after the number of seconds in Retry-After. `quota_exceeded`: the monthly submission quota is used up (see `scope`, `limit`, `resetsAt`); the submission stays a draft and was not counted.",
       "headers": {
        "Retry-After": {
         "schema": {
@@ -876,6 +909,55 @@
      }
     }
    }
+  },
+  "/v1/usage": {
+   "get": {
+    "operationId": "getUsage",
+    "summary": "Usage and quotas this month",
+    "description": "This client's own lookups and submission requests this month, overall and per assigned account, with the headroom left under the quotas that apply. Lookups count when accepted; submissions when requested.",
+    "tags": [
+     "Usage"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Usage"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "components": {
@@ -910,6 +992,33 @@
      "requestId": {
       "type": "string",
       "description": "With request_failed (500): quote it when reporting the problem."
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "lookup",
+       "submission"
+      ],
+      "description": "With quota_exceeded: what was refused."
+     },
+     "scope": {
+      "type": "string",
+      "enum": [
+       "grant",
+       "app",
+       "account",
+       "tenant"
+      ],
+      "description": "With quota_exceeded: the quota that was reached (this client on this account, this client, this account for all clients, or the whole organisation)."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "With quota_exceeded: the monthly limit."
+     },
+     "resetsAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "With quota_exceeded: when the month ends and counts start again."
      }
     }
    },
@@ -1164,6 +1273,80 @@
        "object",
        "null"
       ]
+     }
+    }
+   },
+   "KindUsage": {
+    "type": "object",
+    "required": [
+     "used",
+     "remaining"
+    ],
+    "properties": {
+     "used": {
+      "type": "integer",
+      "description": "Requests this client made this month."
+     },
+     "remaining": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "description": "How many more are allowed this month under the tightest quota that applies (which may be shared with other clients of the account or organisation); null when no quota applies."
+     }
+    }
+   },
+   "Usage": {
+    "type": "object",
+    "required": [
+     "period",
+     "timezone",
+     "resetsAt",
+     "lookup",
+     "submission",
+     "accounts"
+    ],
+    "properties": {
+     "period": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}$",
+      "description": "Current month, in the gateway's usage time zone."
+     },
+     "timezone": {
+      "type": "string"
+     },
+     "resetsAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "lookup": {
+      "$ref": "#/components/schemas/KindUsage"
+     },
+     "submission": {
+      "$ref": "#/components/schemas/KindUsage"
+     },
+     "accounts": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "required": [
+        "accountId",
+        "lookup",
+        "submission"
+       ],
+       "properties": {
+        "accountId": {
+         "type": "string",
+         "format": "uuid"
+        },
+        "lookup": {
+         "$ref": "#/components/schemas/KindUsage"
+        },
+        "submission": {
+         "$ref": "#/components/schemas/KindUsage"
+        }
+       }
+      }
      }
     }
    }
