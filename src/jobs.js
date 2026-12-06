@@ -11,14 +11,14 @@ export const MAX_QUEUED_PER_ACCOUNT=5;
 export const JOB_SCOPE={session_check:null,lookup:'lookup',submit:'submit',reconcile:null};
 
 // input (lookups only) is sealed to the job, since it may hold personal data.
-export async function enqueue(c,{tenantId,accountId,appId=null,kind,requestedBy,lookup=null,input=null,submissionId=null}){
+export async function enqueue(c,{tenantId,accountId,appId=null,kind,requestedBy,lookup=null,input=null,submissionId=null,batchId=null}){
  if(!(kind in JOB_SCOPE))throw Error('unknown job kind');
  // Lock the account row so concurrent enqueues cannot both slip under the per-account limit.
  await c.query('SELECT 1 FROM accounts WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[tenantId,accountId]);
  const q=await c.query("SELECT count(*)::int AS n FROM jobs WHERE tenant_id=$1 AND account_id=$2 AND status='queued'",[tenantId,accountId]);
  if(q.rows[0].n>=MAX_QUEUED_PER_ACCOUNT)return null;
  const id=randomUUID();
- await c.query('INSERT INTO jobs(id,tenant_id,account_id,app_id,kind,requested_by,lookup,input_ciphertext,submission_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',[id,tenantId,accountId,appId,kind,requestedBy,lookup,input===null?null:seal(JSON.stringify(input),jobContext(tenantId,id)),submissionId]);
+ await c.query('INSERT INTO jobs(id,tenant_id,account_id,app_id,kind,requested_by,lookup,input_ciphertext,submission_id,batch_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',[id,tenantId,accountId,appId,kind,requestedBy,lookup,input===null?null:seal(JSON.stringify(input),jobContext(tenantId,id)),submissionId,batchId]);
  return id;
 }
 

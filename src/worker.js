@@ -9,6 +9,7 @@ import {chromium} from 'playwright';
 import {seal,unseal} from './vault.js';
 import {claim,finish,renew,expireLeases,purgeResults,markUncertain,JOB_SCOPE} from './jobs.js';
 import {permits} from './policy.js';
+import {feedBatches} from './batches.js';
 import {loadAdapter} from './portal/adapters.js';
 import {filterState} from './portal/origins.js';
 import {sessionContext,jobContext,submissionContext,receiptContext} from './portal/session.js';
@@ -209,6 +210,8 @@ async function main(){
   await expireLeases(db);
   if(Date.now()-lastPurge>60000){lastPurge=Date.now();await purgeResults(db);}
   if(Date.now()-lastBeat>10000){lastBeat=Date.now();await heartbeat(db,worker,adapter.name,running.size).catch(()=>{});}
+  // Queue what fits of running bulk lookups; a failure here must not stop the worker running jobs.
+  await feedBatches(db,adapter).catch(e=>log.error({err:errorInfo(e)},'batch feed failed'));
   if(running.size<concurrency){const job=await claim(db,worker);if(job){const p=logged(job).finally(()=>running.delete(p));running.add(p);continue;}}
   await sleep(poll);
  }

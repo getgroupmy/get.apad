@@ -1,6 +1,6 @@
 // Every sealed column in the database and how its context is built. Used by key rotation and by the
 // restore check. A new sealed column must be added here.
-import {sessionContext,jobContext,submissionContext,receiptContext} from './portal/session.js';
+import {sessionContext,jobContext,submissionContext,receiptContext,batchItemContext} from './portal/session.js';
 
 export const SEALED=[
  {table:'accounts',column:'credential_ciphertext',key:['tenant_id','id'],context:r=>r.tenant_id+'/'+r.id},
@@ -11,6 +11,7 @@ export const SEALED=[
  {table:'jobs',column:'output_ciphertext',key:['id'],context:r=>jobContext(r.tenant_id,r.id),extra:['tenant_id']},
  {table:'submissions',column:'payload_ciphertext',key:['id'],context:r=>submissionContext(r.tenant_id,r.id),extra:['tenant_id']},
  {table:'submissions',column:'receipt_ciphertext',key:['id'],context:r=>receiptContext(r.tenant_id,r.id),extra:['tenant_id']},
+ {table:'batch_items',column:'input_ciphertext',key:['batch_id','idx'],context:r=>batchItemContext(r.tenant_id,r.batch_id,r.idx),extra:['tenant_id']},
  {table:'apps',column:'webhook_secret_ciphertext',key:['tenant_id','id'],context:r=>webhookContext(r.tenant_id,r.id)},
  {table:'apps',column:'webhook_previous_secret_ciphertext',key:['tenant_id','id'],context:r=>webhookContext(r.tenant_id,r.id)+'/previous'},
 ];

@@ -19,7 +19,9 @@ import {parseWebhookUrl,newSecret,sealSecret,startDispatcher} from './webhooks.j
 import {metrics,status} from './monitoring.js';
 import {enforceConfig} from './config.js';
 import {createLogger,errorInfo} from './log.js';
-import {ALL,KINDS,QuotaExceeded,countUsage,clientUsage,checkTimezone,currentPeriod,scopeOf,timezone} from './usage.js';
+import {csvCell,csvLines} from './csv.js';
+import {MAX_ITEMS as MAX_BATCH_ITEMS,MAX_RUNNING_PER_APP as MAX_RUNNING_BATCHES,createBatch,cancelBatch,itemCounts,batchView,batchItems} from './batches.js';
+import {ALL,KINDS,QuotaExceeded,countUsage,clientUsage,headroom,checkTimezone,currentPeriod,scopeOf,timezone} from './usage.js';
 const log=createLogger('api');
 // Refuses unsafe settings (always for weak secrets; with NODE_ENV=production for everything in scripts/preflight.js).
 try{for(const w of enforceConfig(process.env,{role:'api'}))log.warn({check:'config'},w);}catch(e){log.fatal(e.message);process.exit(1);}
@@ -179,7 +181,6 @@ api.get('/admin/usage',{preHandler:admin},async(r,p)=>{const t=tenantQuery(r,p);
   rows:rows.filter(x=>x.app_id!==ALL&&x.account_id!==ALL).map(x=>({kind:x.kind,appId:x.app_id,accountId:x.account_id,count:x.count})),
   quotas:month===cur.period?quotas:[]};});
 // CSV for billing and audits: one line per month, client, account and kind, with names as they are now.
-const csvCell=v=>{let s=v===null||v===undefined?'':String(v);if(/^[=+\-@\t\r]/.test(s))s="'"+s;return /[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;};
 api.get('/admin/usage.csv',{preHandler:admin},async(r,p)=>{const t=tenantQuery(r,p);if(!t)return;
  const cur=(await currentPeriod(db)).period,from=r.query.from??cur,to=r.query.to??from;
  if(!MONTH.test(from)||!MONTH.test(to)||from>to)return p.code(400).send({error:'invalid_request'});
@@ -190,6 +191,81 @@ api.get('/admin/usage.csv',{preHandler:admin},async(r,p)=>{const t=tenantQuery(r
  await audit(db,t,r.actor.username,'usage.export',`${from}..${to}`);
  const lines=[['month','organisation','client_id','client','account_id','account','kind','count'],...rows.map(x=>[x.month,x.tenant,x.app_id,x.app,x.account_id,x.account,x.kind,x.count])].map(l=>l.map(csvCell).join(','));
  return p.header('Content-Type','text/csv; charset=utf-8').header('Content-Disposition',`attachment; filename="usage-${from}-to-${to}.csv"`).send(lines.join('\r\n')+'\r\n');});
+// ---- Bulk lookups (db/009.sql, src/batches.js). ----
+// A client sends up to MAX_ITEMS inputs for one lookup type on one account. Nothing is queued here: the
+// worker queues the items a few at a time, rechecking access and quotas for each, so a batch cannot fill
+// the account's queue or go over a quota.
+const BATCH_ERRORS=new Set([...CLIENT_ERRORS,'batch_cancelled','quota_exceeded','needs_reauth']);
+const clientBatch=async(r,p)=>{if(!uuid(r.params.id)){p.code(400).send({error:'invalid_request'});return null;}
+ const app=await appFor(r);if(!app){p.code(401).send({error:'unauthorized'});return null;}
+ const b=(await db.query('SELECT * FROM batches WHERE id=$1 AND tenant_id=$2 AND app_id=$3',[r.params.id,app.tenant_id,app.id])).rows[0];
+ if(!b){p.code(404).send({error:'not_found'});return null;}
+ // Like a job's result, a batch is released only while the client still holds lookup access to the account.
+ if(!permits(await grantFor(r,b.account_id),'lookup')){p.code(403).send({error:'forbidden'});return null;}
+ return {app,b};};
+const clientBatchView=async b=>{const v=batchView(b,b.status==='running'?await itemCounts(db,b.id):null);return {...v,stopReason:v.stopReason&&(BATCH_ERRORS.has(v.stopReason)?v.stopReason:'portal_error')};};
+const clientItem=i=>({...i,error:i.error?(BATCH_ERRORS.has(i.error)?i.error:'portal_error'):null});
+api.post('/v1/accounts/:id/batches',{bodyLimit:262144},async(r,p)=>{const {id}=r.params;if(!uuid(id))return p.code(400).send({error:'invalid_request'});
+ const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});
+ if(!permits(await grantFor(r,id),'lookup'))return p.code(403).send({error:'forbidden'});
+ if(!portal)return p.code(503).send({error:'portal_adapter_not_enabled'});
+ const {type,items,idempotencyKey}=r.body||{};const lookup=typeof type==='string'&&Object.hasOwn(portal.lookups||{},type)?portal.lookups[type]:null;
+ if(!lookup)return p.code(400).send({error:'unknown_lookup'});
+ if(!Array.isArray(items)||!items.length||items.length>MAX_BATCH_ITEMS)return p.code(400).send({error:'invalid_items',max:MAX_BATCH_ITEMS});
+ if(idempotencyKey!==undefined&&(typeof idempotencyKey!=='string'||!IDEMPOTENCY.test(idempotencyKey)))return p.code(400).send({error:'invalid_idempotency_key'});
+ const inputs=[];for(const [index,item] of items.entries()){const v=validate(lookup.input,item);if(!v.ok)return p.code(400).send({error:'invalid_input',index,fields:v.fields});inputs.push(v.value);}
+ const accountId=id.toLowerCase(),requestHash=payloadHash({accountId,type,items:inputs});
+ const out=await transaction(async c=>{
+  if(idempotencyKey){
+   await c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[app.id+'/batch/'+idempotencyKey]);
+   const old=(await c.query('SELECT * FROM batches WHERE tenant_id=$1 AND app_id=$2 AND idempotency_key=$3',[app.tenant_id,app.id,idempotencyKey])).rows[0];
+   if(old)return old.request_hash===requestHash?{existing:old}:'idempotency_conflict';
+  }
+  if(!(await liveAccount(c,app.tenant_id,id)))return 'not_active';
+  const sess=(await c.query('SELECT status FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2',[app.tenant_id,id])).rows[0];if(!sess)return 'no_session';if(sess.status==='needs_reauth')return 'needs_reauth';
+  // One client's running batches are limited; the lock makes the count exact under concurrent requests.
+  await c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[app.id+'/batches']);
+  if((await c.query("SELECT count(*)::int AS n FROM batches WHERE tenant_id=$1 AND app_id=$2 AND status='running'",[app.tenant_id,app.id])).rows[0].n>=MAX_RUNNING_BATCHES)return 'too_many_batches';
+  // Refused whole if it cannot fit under the quotas now; items are still counted one by one as they are queued.
+  const room=await headroom(c,{tenantId:app.tenant_id,appId:app.id,accountId,kind:'lookup'});
+  if(room&&room.remaining<inputs.length)return new QuotaExceeded({kind:'lookup',scope:room.scope,limit:room.limit,resetsAt:room.resetsAt});
+  const batchId=await createBatch(c,{tenantId:app.tenant_id,appId:app.id,accountId,lookup:type,inputs,idempotencyKey:idempotencyKey||null,requestHash});
+  // The audit names the client, account, type and size, never the inputs.
+  await audit(c,app.tenant_id,'app:'+app.id,'batch.create',`${batchId} ${accountId} ${type} ${inputs.length}`);
+  return {created:(await c.query('SELECT * FROM batches WHERE id=$1',[batchId])).rows[0]};});
+ if(out instanceof QuotaExceeded)return quotaRefused(p,app,id,out);
+ if(typeof out==='string')return p.code(out==='too_many_batches'?429:409).send({error:out,...(out==='too_many_batches'?{max:MAX_RUNNING_BATCHES}:{})});
+ return p.code(out.created?202:200).send(await clientBatchView(out.created||out.existing));});
+api.get('/v1/batches',async(r,p)=>{const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});
+ const st=r.query.status;if(st!==undefined&&!['running','finished','cancelled','stopped'].includes(st))return p.code(400).send({error:'invalid_request'});
+ // Only batches on accounts the client may still look up.
+ const rows=(await db.query(`SELECT b.* FROM batches b JOIN grants g ON g.tenant_id=b.tenant_id AND g.account_id=b.account_id AND g.app_id=b.app_id JOIN accounts a ON a.tenant_id=b.tenant_id AND a.id=b.account_id
+  WHERE b.tenant_id=$1 AND b.app_id=$2 AND g.active AND 'lookup'=ANY(g.scopes) AND a.active AND a.consent_at IS NOT NULL AND ($3::text IS NULL OR b.status=$3) ORDER BY b.created_at DESC LIMIT 50`,[app.tenant_id,app.id,st??null])).rows;
+ return Promise.all(rows.map(clientBatchView));});
+api.get('/v1/batches/:id',async(r,p)=>{const x=await clientBatch(r,p);if(!x)return;return clientBatchView(x.b);});
+api.get('/v1/batches/:id/items',async(r,p)=>{const x=await clientBatch(r,p);if(!x)return;
+ const offset=r.query.offset===undefined?0:Number(r.query.offset),limit=r.query.limit===undefined?100:Number(r.query.limit);
+ if(!Number.isInteger(offset)||offset<0||!Number.isInteger(limit)||limit<1||limit>MAX_BATCH_ITEMS)return p.code(400).send({error:'invalid_request'});
+ return {batchId:x.b.id,total:x.b.total,offset,items:(await batchItems(db,x.b,{offset,limit})).map(clientItem)};});
+// Results as CSV: one line per item, in the order sent. Inputs and results are included while the
+// jobs still hold them (JOB_RESULT_TTL_HOURS); field names are the lookup's own.
+api.get('/v1/batches/:id/results.csv',async(r,p)=>{const x=await clientBatch(r,p);if(!x)return;
+ const items=(await batchItems(db,x.b,{limit:MAX_BATCH_ITEMS})).map(clientItem),keys=(f)=>[...new Set(items.flatMap(i=>Object.keys(i[f]||{})))];
+ const inKeys=keys('input'),outKeys=keys('result');
+ const lines=csvLines([['index','status','error',...inKeys.map(k=>'input.'+k),...outKeys],...items.map(i=>[i.index,i.status,i.error??(i.resultExpired?'result_expired':''),...inKeys.map(k=>i.input?.[k]),...outKeys.map(k=>i.result?.[k])])]);
+ return p.header('Content-Type','text/csv; charset=utf-8').header('Content-Disposition',`attachment; filename="batch-${x.b.id}.csv"`).send(lines);});
+api.post('/v1/batches/:id/cancel',async(r,p)=>{const x=await clientBatch(r,p);if(!x)return;
+ const row=await transaction(c=>cancelBatch(c,{tenantId:x.app.tenant_id,batchId:x.b.id,by:'app:'+x.app.id}));
+ if(!row)return p.code(409).send({error:'invalid_state',status:x.b.status});return clientBatchView(row);});
+// Console: batches of one organisation (no inputs or results), and cancelling one.
+api.get('/admin/batches',{preHandler:admin},async(r,p)=>{const t=tenantQuery(r,p);if(!t)return;
+ const rows=(await db.query('SELECT b.*,s.name AS app_name,a.label AS account_label FROM batches b JOIN apps s ON s.tenant_id=b.tenant_id AND s.id=b.app_id JOIN accounts a ON a.tenant_id=b.tenant_id AND a.id=b.account_id WHERE b.tenant_id=$1 ORDER BY b.created_at DESC LIMIT 100',[t])).rows;
+ return Promise.all(rows.map(async b=>({...batchView(b,b.status==='running'?await itemCounts(db,b.id):null),appId:b.app_id,appName:b.app_name,accountLabel:b.account_label,cancelledBy:b.cancelled_by})));});
+api.post('/admin/batches/:id/cancel',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});
+ const row=await transaction(c=>cancelBatch(c,{tenantId,batchId:r.params.id,by:r.actor.username}));
+ if(row)return batchView(row,null);
+ const b=(await db.query('SELECT status FROM batches WHERE tenant_id=$1 AND id=$2',[tenantId,r.params.id])).rows[0];
+ return b?p.code(409).send({error:'invalid_state',status:b.status}):p.code(404).send({error:'not_found'});});
 // Submissions. An API client prepares a draft (prepare scope) and asks for it to be sent (submit scope);
 // only a named console user can approve it, for the exact payload hash they saw. Nothing is ever
 // resent automatically: see db/005.sql for the life cycle and src/worker.js for execution.

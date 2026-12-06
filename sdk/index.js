@@ -13,7 +13,7 @@ export class GetApadError extends Error{
  constructor(status,body,{retryAfter}={}){
   super(`GET.APAD ${status}: ${body?.error||'request_failed'}`);
   this.name='GetApadError';this.status=status;this.code=body?.error||'request_failed';
-  if(body?.fields)this.fields=body.fields;if(body?.status)this.currentStatus=body.status;if(body?.requestId)this.requestId=body.requestId;
+  if(body?.fields)this.fields=body.fields;if(body?.index!==undefined)this.index=body.index;if(body?.status)this.currentStatus=body.status;if(body?.requestId)this.requestId=body.requestId;
   if(retryAfter!==undefined)this.retryAfter=retryAfter;
   // quota_exceeded: which monthly quota ran out, its limit and when it resets. Not retried by the client.
   if(body?.error==='quota_exceeded')this.quota={kind:body.kind,scope:body.scope,limit:body.limit,resetsAt:body.resetsAt};
@@ -22,6 +22,7 @@ export class GetApadError extends Error{
 
 // Final statuses: polling stops at these.
 export const JOB_FINAL=Object.freeze(['succeeded','failed','needs_reauth','cancelled']);
+export const BATCH_FINAL=Object.freeze(['finished','cancelled','stopped']);
 export const SUBMISSION_FINAL=Object.freeze(['submitted','rejected','not_submitted','declined','cancelled']);
 
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -42,9 +43,10 @@ export class GetApadClient{
 
  // 429 means the gateway did not act on the request, so it is always safe to repeat; the client waits
  // for Retry-After (at most 30 s) and retries up to maxRetries times. Nothing else is retried.
- async request(method,path,body){
+ async request(method,path,body,{text=false}={}){
   for(let attempt=0;;attempt++){
-   const r=await this.fetch(this.baseUrl+path,{method,headers:{Authorization:'Bearer '+this.apiKey,Accept:'application/json',...(body!==undefined?{'Content-Type':'application/json'}:{})},body:body!==undefined?JSON.stringify(body):undefined,signal:AbortSignal.timeout(this.timeoutMs)});
+   const r=await this.fetch(this.baseUrl+path,{method,headers:{Authorization:'Bearer '+this.apiKey,Accept:text?'text/csv':'application/json',...(body!==undefined?{'Content-Type':'application/json'}:{})},body:body!==undefined?JSON.stringify(body):undefined,signal:AbortSignal.timeout(this.timeoutMs)});
+   if(r.ok&&text)return r.text();
    let data=null;try{data=await r.json();}catch{}
    if(r.ok)return data;
    const retryAfter=r.headers.get('retry-after')!==null?Number(r.headers.get('retry-after')):undefined;
@@ -76,12 +78,43 @@ export class GetApadClient{
   */
  async lookupVehicleByPlate(accountId,plate,{type,...opts}={}){
   const p=normalizePlate(plate);
-  if(!type){
-   const plateTypes=(await this.listLookups()).filter(l=>Object.keys(l.input).length===1&&l.input.plate);
-   if(plateTypes.length!==1)throw new GetApadError(0,{error:plateTypes.length?'several_plate_lookups':'no_plate_lookup'});
-   type=plateTypes[0].type;
-  }
-  return this.lookupAndWait(accountId,type,{plate:p},opts);
+  return this.lookupAndWait(accountId,await this.plateLookupType(type),{plate:p},opts);
+ }
+ /** The gateway's plate lookup type: the one lookup whose input is exactly {plate}. */
+ async plateLookupType(type){
+  if(type)return type;
+  const plateTypes=(await this.listLookups()).filter(l=>Object.keys(l.input).length===1&&l.input.plate);
+  if(plateTypes.length!==1)throw new GetApadError(0,{error:plateTypes.length?'several_plate_lookups':'no_plate_lookup'});
+  return plateTypes[0].type;
+ }
+
+ /**
+  * Bulk lookups: up to 500 inputs of one lookup type on one account. The gateway queues them a few at a
+  * time and each counts as one lookup. Resolves the batch ({id,status:'running',total,counts,...}).
+  * With idempotencyKey, repeating the same request returns the same batch instead of a second one.
+  */
+ createBatch(accountId,type,items,{idempotencyKey}={}){return this.request('POST',`/v1/accounts/${enc(accountId)}/batches`,{type,items,...(idempotencyKey?{idempotencyKey}:{})});}
+ getBatch(id){return this.request('GET',`/v1/batches/${enc(id)}`);}
+ listBatches({status}={}){return this.request('GET','/v1/batches'+(status?'?status='+enc(status):''));}
+ /** One page of items: {batchId,total,offset,items:[{index,status,error,jobId,input,result,resultExpired}]}. */
+ getBatchItems(id,{offset=0,limit=100}={}){return this.request('GET',`/v1/batches/${enc(id)}/items?offset=${offset}&limit=${limit}`);}
+ /** Every item, in the order sent. */
+ async allBatchItems(id){const out=[];for(let offset=0;;){const page=await this.getBatchItems(id,{offset,limit:500});out.push(...page.items);offset+=page.items.length;if(!page.items.length||offset>=page.total)return out;}}
+ /** The results as CSV text (one line per item; spreadsheet formulas neutralised). */
+ getBatchResultsCsv(id){return this.request('GET',`/v1/batches/${enc(id)}/results.csv`,undefined,{text:true});}
+ cancelBatch(id){return this.request('POST',`/v1/batches/${enc(id)}/cancel`,{});}
+ /** Polls until the batch is finished, cancelled or stopped. A large batch takes a while: prefer the batch.finished webhook. */
+ async waitForBatch(id,{timeoutMs=1800000,intervalMs=5000}={}){
+  const end=Date.now()+timeoutMs;
+  for(;;){const b=await this.getBatch(id);if(BATCH_FINAL.includes(b.status))return b;if(Date.now()+intervalMs>end)throw new GetApadError(0,{error:'wait_timeout',status:b.status});await sleep(intervalMs);}
+ }
+ /**
+  * Vehicle data for many plates: normalises each plate (an invalid one rejects the call with
+  * invalid_plate and error.index) and creates a batch on the plate lookup. Resolves the batch.
+  */
+ async lookupPlates(accountId,plates,{type,idempotencyKey}={}){
+  const items=[...plates].map((plate,index)=>{try{return {plate:normalizePlate(plate)};}catch(e){e.index=index;throw e;}});
+  return this.createBatch(accountId,await this.plateLookupType(type),items,{idempotencyKey});
  }
 
  /** Submission types, with payload and receipt schemas. */

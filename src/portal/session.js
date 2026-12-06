@@ -5,4 +5,6 @@ export const sessionContext=(tenantId,accountId)=>'portal-session/'+tenantId+'/'
 export const jobContext=(tenantId,jobId)=>'job/'+tenantId+'/'+jobId;
 // Sealing contexts for a submission's payload and its portal receipt.
 export const submissionContext=(tenantId,id)=>'submission/'+tenantId+'/'+id;
+// Sealing context for a bulk lookup item's input until it is queued.
+export const batchItemContext=(tenantId,batchId,idx)=>'batch-item/'+tenantId+'/'+batchId+'/'+idx;
 export const receiptContext=(tenantId,id)=>'submission-receipt/'+tenantId+'/'+id;

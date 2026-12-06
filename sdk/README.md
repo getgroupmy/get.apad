@@ -47,6 +47,24 @@ sign the account in again from the console. Polling counts against the key's rat
 refilled at 2 per second), so keep `intervalMs` at a second or more, or use the `lookup.finished`
 webhook instead.
 
+## Bulk lookups
+
+```js
+const batch = await apad.lookupPlates(account.id, ['WXY 1234', 'JKL-88' /* … up to 500 */], {idempotencyKey: order.id});
+const done = await apad.waitForBatch(batch.id);          // or wait for the batch.finished webhook
+const items = await apad.allBatchItems(batch.id);         // [{index, status, error, input, result, ...}] in the order sent
+const csv = await apad.getBatchResultsCsv(batch.id);      // the same as CSV
+```
+
+`createBatch(accountId, type, items)` works with any lookup type; `lookupPlates` normalises each plate
+first and fails with `invalid_plate` (and `error.index`) before sending anything if one is not valid.
+The gateway queues the items a few at a time and counts each as one lookup. A batch ends as `finished`,
+`cancelled` (`cancelBatch`) or `stopped`: the gateway stopped queueing items because a quota ran out,
+access was withdrawn or the portal session needs a new sign-in (`stopReason`), and the remaining items
+are `skipped`. Send the skipped items again in a new batch once the cause is fixed. A batch larger than
+the quota headroom left is refused at once with `quota_exceeded`. Results are kept for the same time as
+single lookups. See docs/BATCHES.md.
+
 ## Submissions
 
 ```js
@@ -99,7 +117,8 @@ be used as a starting point.
 
 ## Examples
 
-- `examples/client-demo.js`: command-line tour (accounts, lookups, a plate lookup, submit, status).
+- `examples/client-demo.js`: command-line tour (accounts, lookups, a plate lookup, a file of plates as a
+  bulk lookup with CSV output, submit, status).
   Set `GETAPAD_URL` and `GETAPAD_KEY`.
 - `examples/webhook-receiver.js`: a verifying receiver. Set `GETAPAD_WEBHOOK_SECRET` and optionally
   `GETAPAD_URL` and `GETAPAD_KEY` to fetch details.

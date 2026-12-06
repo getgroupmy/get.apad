@@ -21,19 +21,35 @@ export interface Submission {
   error: string | null; createdAt: string; updatedAt: string; receipt: Record<string, unknown> | null;
 }
 export interface WebhookEvent<T = Record<string, unknown>> {
-  id: string; event: 'submission.updated' | 'lookup.finished' | 'webhook.test'; createdAt: string; data: T;
+  id: string; event: 'submission.updated' | 'lookup.finished' | 'batch.finished' | 'webhook.test'; createdAt: string; data: T;
+}
+
+export type BatchStatus = 'running' | 'finished' | 'cancelled' | 'stopped';
+export type BatchItemStatus = 'pending' | 'skipped' | JobStatus;
+export interface Batch {
+  id: string; accountId: string; type: string; status: BatchStatus;
+  /** Why no more items were queued: quota_exceeded, forbidden, account_not_active, needs_reauth, no_session or unknown_lookup. */
+  stopReason: string | null; total: number; counts: Record<BatchItemStatus, number>;
+  createdAt: string; finishedAt: string | null;
+}
+export interface BatchItem {
+  index: number; status: BatchItemStatus; error: string | null; jobId: string | null; finishedAt: string | null;
+  input: Record<string, unknown> | null; result: Record<string, unknown> | null; resultExpired: boolean;
 }
 
 export interface KindUsage { used: number; remaining: number | null }
 export interface Usage { period: string; timezone: string; resetsAt: string; lookup: KindUsage; submission: KindUsage; accounts: Array<{ accountId: string; lookup: KindUsage; submission: KindUsage }> }
 
 export declare class GetApadError extends Error {
-  status: number; code: string; fields?: string[]; currentStatus?: string; requestId?: string; retryAfter?: number;
+  status: number; code: string; fields?: string[]; currentStatus?: string;
+  /** With invalid_input on a batch, and invalid_plate from lookupPlates: the first item that failed. */
+  index?: number; requestId?: string; retryAfter?: number;
   /** Set with quota_exceeded. */
   quota?: { kind: 'lookup' | 'submission'; scope: 'grant' | 'app' | 'account' | 'tenant'; limit: number; resetsAt: string };
 }
 export declare const JOB_FINAL: readonly JobStatus[];
 export declare const SUBMISSION_FINAL: readonly SubmissionStatus[];
+export declare const BATCH_FINAL: readonly BatchStatus[];
 
 export declare class GetApadClient {
   constructor(options: { baseUrl: string; apiKey: string; fetch?: typeof fetch; maxRetries?: number; timeoutMs?: number });
@@ -45,6 +61,16 @@ export declare class GetApadClient {
   waitForJob(jobId: string, opts?: { timeoutMs?: number; intervalMs?: number }): Promise<Job>;
   lookupAndWait(accountId: string, type: string, input: Record<string, unknown>, opts?: { timeoutMs?: number; intervalMs?: number }): Promise<Job>;
   lookupVehicleByPlate(accountId: string, plate: string, opts?: { type?: string; timeoutMs?: number; intervalMs?: number }): Promise<Job>;
+  plateLookupType(type?: string): Promise<string>;
+  createBatch(accountId: string, type: string, items: Array<Record<string, unknown>>, opts?: { idempotencyKey?: string }): Promise<Batch>;
+  lookupPlates(accountId: string, plates: Iterable<string>, opts?: { type?: string; idempotencyKey?: string }): Promise<Batch>;
+  getBatch(id: string): Promise<Batch>;
+  listBatches(opts?: { status?: BatchStatus }): Promise<Batch[]>;
+  getBatchItems(id: string, opts?: { offset?: number; limit?: number }): Promise<{ batchId: string; total: number; offset: number; items: BatchItem[] }>;
+  allBatchItems(id: string): Promise<BatchItem[]>;
+  getBatchResultsCsv(id: string): Promise<string>;
+  cancelBatch(id: string): Promise<Batch>;
+  waitForBatch(id: string, opts?: { timeoutMs?: number; intervalMs?: number }): Promise<Batch>;
   submissionTypes(): Promise<SubmissionType[]>;
   createDraft(accountId: string, draft: { type: string; idempotencyKey: string; payload: Record<string, unknown> }): Promise<Submission>;
   getSubmission(id: string): Promise<Submission>;

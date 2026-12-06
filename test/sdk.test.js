@@ -67,3 +67,17 @@ test('plate numbers are normalised and the plate lookup is found by its input',a
  await assert.rejects(client([plate,plate2]).c.lookupVehicleByPlate('acc','ABC12'),e=>e.code==='several_plate_lookups');
  const chosen=client([plate,plate2]);await chosen.c.lookupVehicleByPlate('acc','ABC12',{type:'x.vehicle2'});assert.match(chosen.sent[0],/^POST .*x\.vehicle2/,'an explicit type skips discovery');
 });
+
+test('lookupPlates normalises every plate first and sends one batch; CSV comes back as text',async()=>{
+ const sent=[];const c=new GetApadClient({baseUrl:'https://gw.example.org',apiKey:'k',fetch:async(url,o)=>{
+  const u=new URL(url);sent.push(o.method+' '+u.pathname+u.search+(o.body?' '+o.body:''));
+  if(u.pathname==='/v1/lookups')return new Response(JSON.stringify([{type:'x.vehicle',input:{plate:{type:'string'}}}]),{headers:{'Content-Type':'application/json'}});
+  if(u.pathname.endsWith('.csv'))return new Response('index,status\r\n0,succeeded\r\n',{headers:{'Content-Type':'text/csv'}});
+  return new Response(JSON.stringify({id:'b1',status:'running',total:2}),{status:202,headers:{'Content-Type':'application/json'}});}});
+ await assert.rejects(c.lookupPlates('acc',['WXY 1234','bad plate!']),e=>e.code==='invalid_plate'&&e.index===1);
+ assert.equal(sent.length,0,'nothing sent when a plate is invalid');
+ assert.equal((await c.lookupPlates('acc',new Set(['wxy 1234','JKL-88']),{idempotencyKey:'order-0001'})).id,'b1');
+ assert.deepEqual(sent,['GET /v1/lookups','POST /v1/accounts/acc/batches {"type":"x.vehicle","items":[{"plate":"WXY1234"},{"plate":"JKL88"}],"idempotencyKey":"order-0001"}']);
+ assert.equal(await c.getBatchResultsCsv('b1'),'index,status\r\n0,succeeded\r\n');
+ await c.getBatchItems('b 1',{offset:5,limit:10});assert.equal(sent.at(-1),'GET /v1/batches/b%201/items?offset=5&limit=10');
+});

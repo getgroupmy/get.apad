@@ -1,7 +1,7 @@
 // Signed webhook delivery. Events are queued by database triggers (db/006.sql); this module sends them.
 //
 // Each request carries:
-//   X-GetApad-Event: submission.updated | lookup.finished | webhook.test
+//   X-GetApad-Event: submission.updated | lookup.finished | batch.finished | webhook.test
 //   X-GetApad-Delivery: <delivery id>   (the same on every retry: use it to ignore duplicates)
 //   X-GetApad-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">[,v1=<previous secret>]
 // While a secret is being rotated a second v1 is sent, signed with the previous secret.
@@ -17,7 +17,7 @@ import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {seal,unseal} from './vault.js';
 import {webhookContext} from './sealed.js';
 
-export const EVENTS=['submission.updated','lookup.finished','webhook.test'];
+export const EVENTS=['submission.updated','lookup.finished','batch.finished','webhook.test'];
 export const MAX_ATTEMPTS=8;
 const TIMEOUT_MS=10000;
 const insecureLoopback=()=>process.env.WEBHOOK_ALLOW_INSECURE_LOOPBACK==='true';
