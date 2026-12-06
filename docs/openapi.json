@@ -1,0 +1,1327 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "GET.APAD gateway API",
+  "version": "0.1.0",
+  "description": "API for applications connected to a GET.APAD gateway. An application authenticates with its own API key and can reach only the APAD accounts, and only the actions (lookup, prepare, submit), that an administrator assigned to it. It never receives portal credentials. Submissions are sent only after a named person approves the exact payload hash in the console. Status changes can also be pushed to the application by signed webhooks (docs/WEBHOOKS.md).\n\nThis gateway is a development foundation: the live APAD portal adapter does not exist yet; with the default configuration lookup and submission routes return 503 `portal_adapter_not_enabled`."
+ },
+ "servers": [
+  {
+   "url": "https://gateway.example.org",
+   "description": "Your gateway's PUBLIC_URL"
+  }
+ ],
+ "security": [
+  {
+   "apiKey": []
+  }
+ ],
+ "tags": [
+  {
+   "name": "Accounts"
+  },
+  {
+   "name": "Lookups"
+  },
+  {
+   "name": "Submissions"
+  }
+ ],
+ "paths": {
+  "/v1/accounts": {
+   "get": {
+    "operationId": "listAccounts",
+    "summary": "Assigned accounts",
+    "description": "Active APAD accounts with a consent record that are assigned to this client, and the permissions it holds on each.",
+    "tags": [
+     "Accounts"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/Account"
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/lookups": {
+   "get": {
+    "operationId": "listLookups",
+    "summary": "Lookup types",
+    "description": "Lookup types offered by the gateway's portal adapter, with typed input and output schemas. Empty when the adapter is disabled.",
+    "tags": [
+     "Lookups"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/LookupType"
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/accounts/{accountId}/lookup": {
+   "post": {
+    "operationId": "lookup",
+    "summary": "Queue a lookup",
+    "description": "Validates the input against the lookup's schema and queues a job for the portal worker. Needs the `lookup` permission on the account. Poll GET /v1/jobs/{jobId} or wait for the `lookup.finished` webhook.",
+    "tags": [
+     "Lookups"
+    ],
+    "responses": {
+     "202": {
+      "description": "Queued",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "jobId",
+          "status"
+         ],
+         "properties": {
+          "jobId": {
+           "type": "string",
+           "format": "uuid"
+          },
+          "status": {
+           "const": "queued"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "`invalid_request`, `unknown_lookup`, or `invalid_input` with `fields` naming the fields that failed.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "`forbidden`: no lookup permission on this account.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "`not_active`, `no_session` or `needs_reauth`: a person must act before lookups can run.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "`portal_adapter_not_enabled`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "accountId",
+      "in": "path",
+      "required": true,
+      "description": "APAD account",
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "type",
+         "input"
+        ],
+        "properties": {
+         "type": {
+          "type": "string",
+          "example": "fixture.record"
+         },
+         "input": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Exactly the fields of the lookup's input schema."
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/jobs/{jobId}": {
+   "get": {
+    "operationId": "getJob",
+    "summary": "Lookup job",
+    "description": "The job's status and, once it has succeeded, its result. Results are released only while the client still holds lookup access to the account, and are deleted after the gateway's retention period (then `resultExpired` is true).",
+    "tags": [
+     "Lookups"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Job"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "`invalid_request`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "`forbidden`: lookup access was withdrawn.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "`not_found`: no such job for this client.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "jobId",
+      "in": "path",
+      "required": true,
+      "description": "Job id from POST \u2026/lookup",
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ]
+   }
+  },
+  "/v1/submission-types": {
+   "get": {
+    "operationId": "listSubmissionTypes",
+    "summary": "Submission types",
+    "description": "Submission types offered by the portal adapter, with payload and receipt schemas.",
+    "tags": [
+     "Submissions"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/SubmissionType"
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/accounts/{accountId}/submissions": {
+   "post": {
+    "operationId": "createDraft",
+    "summary": "Create a draft",
+    "description": "Stores a validated, encrypted draft and returns its payload hash. Nothing is sent to the portal. Needs the `prepare` permission. The same idempotencyKey with the same account, type and payload returns the existing submission (200); with anything different it is refused.",
+    "tags": [
+     "Submissions"
+    ],
+    "responses": {
+     "200": {
+      "description": "Existing submission for this idempotency key",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Submission"
+        }
+       }
+      }
+     },
+     "201": {
+      "description": "Draft created",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Submission"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "`invalid_request`, `unknown_submission_type`, `invalid_idempotency_key`, or `invalid_payload` with `fields`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "`forbidden`: no prepare permission.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "`idempotency_conflict` or `not_active`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "`portal_adapter_not_enabled`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "accountId",
+      "in": "path",
+      "required": true,
+      "description": "APAD account",
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "type",
+         "idempotencyKey",
+         "payload"
+        ],
+        "properties": {
+         "type": {
+          "type": "string",
+          "example": "fixture.application"
+         },
+         "idempotencyKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{8,100}$",
+          "description": "Your own reference for this submission. Reuse it when retrying."
+         },
+         "payload": {
+          "type": "object",
+          "additionalProperties": true
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/submissions/{submissionId}": {
+   "get": {
+    "operationId": "getSubmission",
+    "summary": "Submission",
+    "description": "Current status, and the receipt once submitted. Needs `prepare` or `submit` on the account.",
+    "tags": [
+     "Submissions"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Submission"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "`invalid_request`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "`forbidden`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "`not_found`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "submissionId",
+      "in": "path",
+      "required": true,
+      "description": "Submission id",
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ]
+   }
+  },
+  "/v1/submissions/{submissionId}/request": {
+   "post": {
+    "operationId": "requestSubmission",
+    "summary": "Ask for approval",
+    "description": "Moves a draft to `pending_approval`. Quote the payload hash you are asking to send; a named person must approve that exact hash in the console before anything goes to the portal. Needs the `submit` permission.",
+    "tags": [
+     "Submissions"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Submission"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "`invalid_request`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "`forbidden`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "`not_found`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "`hash_mismatch`, or `invalid_state` with the current `status`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "submissionId",
+      "in": "path",
+      "required": true,
+      "description": "Submission id",
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "payloadHash"
+        ],
+        "properties": {
+         "payloadHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/submissions/{submissionId}/cancel": {
+   "post": {
+    "operationId": "cancelSubmission",
+    "summary": "Withdraw",
+    "description": "Cancels a draft or a submission still waiting for approval.",
+    "tags": [
+     "Submissions"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Submission"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "`invalid_request`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "`forbidden`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "`not_found`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "`invalid_state` with the current `status`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "submissionId",
+      "in": "path",
+      "required": true,
+      "description": "Submission id",
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "securitySchemes": {
+   "apiKey": {
+    "type": "http",
+    "scheme": "bearer",
+    "description": "The API key shown once when an administrator created or rotated this client."
+   }
+  },
+  "schemas": {
+   "Error": {
+    "type": "object",
+    "required": [
+     "error"
+    ],
+    "properties": {
+     "error": {
+      "type": "string",
+      "description": "Machine-readable code."
+     },
+     "fields": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "status": {
+      "type": "string",
+      "description": "Current status, with invalid_state."
+     },
+     "requestId": {
+      "type": "string",
+      "description": "With request_failed (500): quote it when reporting the problem."
+     }
+    }
+   },
+   "Permission": {
+    "type": "string",
+    "enum": [
+     "lookup",
+     "prepare",
+     "submit"
+    ]
+   },
+   "Account": {
+    "type": "object",
+    "required": [
+     "id",
+     "label",
+     "scopes"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "label": {
+      "type": "string"
+     },
+     "scopes": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Permission"
+      }
+     }
+    }
+   },
+   "FieldSchema": {
+    "type": "object",
+    "required": [
+     "type"
+    ],
+    "properties": {
+     "type": {
+      "type": "string",
+      "enum": [
+       "string",
+       "date",
+       "boolean",
+       "integer",
+       "enum"
+      ]
+     },
+     "nullable": {
+      "type": "boolean"
+     },
+     "pattern": {
+      "type": "string",
+      "description": "Regular expression the whole value must match."
+     },
+     "maxLength": {
+      "type": "integer"
+     },
+     "values": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "min": {
+      "type": "integer"
+     },
+     "max": {
+      "type": "integer"
+     },
+     "description": {
+      "type": "string"
+     }
+    }
+   },
+   "Schema": {
+    "type": "object",
+    "additionalProperties": {
+     "$ref": "#/components/schemas/FieldSchema"
+    }
+   },
+   "LookupType": {
+    "type": "object",
+    "required": [
+     "type",
+     "input",
+     "output"
+    ],
+    "properties": {
+     "type": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string"
+     },
+     "input": {
+      "$ref": "#/components/schemas/Schema"
+     },
+     "output": {
+      "$ref": "#/components/schemas/Schema"
+     }
+    }
+   },
+   "SubmissionType": {
+    "type": "object",
+    "required": [
+     "type",
+     "payload",
+     "receipt"
+    ],
+    "properties": {
+     "type": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string"
+     },
+     "payload": {
+      "$ref": "#/components/schemas/Schema"
+     },
+     "receipt": {
+      "$ref": "#/components/schemas/Schema"
+     }
+    }
+   },
+   "Job": {
+    "type": "object",
+    "required": [
+     "id",
+     "accountId",
+     "status"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "accountId": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "type": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "queued",
+       "running",
+       "succeeded",
+       "failed",
+       "needs_reauth",
+       "cancelled"
+      ]
+     },
+     "error": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "For example not_signed_in, navigation_blocked, invalid_result, job_timeout, portal_error."
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "finishedAt": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time"
+     },
+     "result": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "description": "Matches the lookup's output schema."
+     },
+     "resultExpired": {
+      "type": "boolean"
+     }
+    }
+   },
+   "Submission": {
+    "type": "object",
+    "required": [
+     "id",
+     "accountId",
+     "type",
+     "status",
+     "payloadHash"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "accountId": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "type": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "draft",
+       "pending_approval",
+       "approved",
+       "submitting",
+       "submitted",
+       "rejected",
+       "not_submitted",
+       "uncertain",
+       "declined",
+       "cancelled"
+      ],
+      "description": "`uncertain` means the gateway could not confirm the outcome; it is checked on the portal and never resent automatically."
+     },
+     "payloadHash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of the payload as canonical JSON (object keys sorted at every level)."
+     },
+     "attempts": {
+      "type": "integer"
+     },
+     "error": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "updatedAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "receipt": {
+      "type": [
+       "object",
+       "null"
+      ]
+     }
+    }
+   }
+  }
+ },
+ "webhooks": {
+  "submissionUpdated": {
+   "post": {
+    "summary": "submission.updated",
+    "description": "Sent when one of the client's submissions is created or changes status. Verify X-GetApad-Signature (docs/WEBHOOKS.md). Any 2xx acknowledges it.",
+    "parameters": [
+     {
+      "name": "X-GetApad-Event",
+      "in": "header",
+      "schema": {
+       "const": "submission.updated"
+      }
+     },
+     {
+      "name": "X-GetApad-Delivery",
+      "in": "header",
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     },
+     {
+      "name": "X-GetApad-Signature",
+      "in": "header",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "id": {
+          "type": "string"
+         },
+         "event": {
+          "const": "submission.updated"
+         },
+         "createdAt": {
+          "type": "string"
+         },
+         "data": {
+          "type": "object",
+          "properties": {
+           "submissionId": {
+            "type": "string"
+           },
+           "accountId": {
+            "type": "string"
+           },
+           "type": {
+            "type": "string"
+           },
+           "status": {
+            "type": "string"
+           },
+           "previousStatus": {
+            "type": [
+             "string",
+             "null"
+            ]
+           },
+           "attempts": {
+            "type": "integer"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Received"
+     }
+    }
+   }
+  },
+  "lookupFinished": {
+   "post": {
+    "summary": "lookup.finished",
+    "description": "Sent when one of the client's lookup jobs ends. Fetch the result with GET /v1/jobs/{jobId}.",
+    "parameters": [
+     {
+      "name": "X-GetApad-Event",
+      "in": "header",
+      "schema": {
+       "const": "lookup.finished"
+      }
+     },
+     {
+      "name": "X-GetApad-Delivery",
+      "in": "header",
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     },
+     {
+      "name": "X-GetApad-Signature",
+      "in": "header",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "id": {
+          "type": "string"
+         },
+         "event": {
+          "const": "lookup.finished"
+         },
+         "createdAt": {
+          "type": "string"
+         },
+         "data": {
+          "type": "object",
+          "properties": {
+           "jobId": {
+            "type": "string"
+           },
+           "accountId": {
+            "type": "string"
+           },
+           "type": {
+            "type": "string"
+           },
+           "status": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Received"
+     }
+    }
+   }
+  }
+ }
+}
