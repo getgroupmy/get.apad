@@ -182,6 +182,9 @@ async function failUncertain(db,job,worker,ids,error,result=null){
  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
 }
 
+// Liveness for monitoring (/metrics, console status). Removed on a clean shutdown.
+const heartbeat=(db,worker,adapter,running)=>db.query('INSERT INTO worker_heartbeats(worker,adapter,running) VALUES($1,$2,$3) ON CONFLICT(worker) DO UPDATE SET adapter=EXCLUDED.adapter,running=EXCLUDED.running,seen_at=now()',[worker,adapter,running]);
+
 async function main(){
  const adapter=loadAdapter();
  if(!adapter){console.log('Portal adapter disabled (PORTAL_ADAPTER=disabled); the worker has nothing to do.');return;}
@@ -189,16 +192,18 @@ async function main(){
  const worker=process.env.WORKER_ID||'worker-'+randomBytes(4).toString('hex');
  const concurrency=Math.max(1,Number(process.env.WORKER_CONCURRENCY||1)),poll=Number(process.env.WORKER_POLL_MS||1000);
  const browser=await chromium.launch({headless:true});
- let stopping=false,lastPurge=0;const running=new Set();
+ let stopping=false,lastPurge=0,lastBeat=0;const running=new Set();
  for(const sig of ['SIGINT','SIGTERM'])process.on(sig,()=>{stopping=true;});
  console.log(`Worker ${worker} started: adapter=${adapter.name}, concurrency=${concurrency}`);
  while(!stopping){
   await expireLeases(db);
   if(Date.now()-lastPurge>60000){lastPurge=Date.now();await purgeResults(db);}
+  if(Date.now()-lastBeat>10000){lastBeat=Date.now();await heartbeat(db,worker,adapter.name,running.size).catch(()=>{});}
   if(running.size<concurrency){const job=await claim(db,worker);if(job){const p=runJob({db,browser,adapter,worker},job).finally(()=>running.delete(p));running.add(p);continue;}}
   await sleep(poll);
  }
- await Promise.allSettled(running);await browser.close();await db.end();
+ await Promise.allSettled(running);await browser.close();
+ await db.query('DELETE FROM worker_heartbeats WHERE worker=$1',[worker]).catch(()=>{});await db.end();
 }
 
 if(import.meta.url===`file://${process.argv[1]}`)main().catch(e=>{console.error(e.message);process.exit(1);});

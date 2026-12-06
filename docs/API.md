@@ -1,5 +1,5 @@
 # Foundation API
-Development only. Bind to localhost; use TLS and individual admin identities before deployment.
+Development only. Bind to localhost; put the TLS proxy in front (docs/OPERATIONS.md) and use individual admin identities before deployment.
 Admin routes use Authorization: Bearer with ADMIN_TOKEN or a console session token.
 - POST /admin/session/login {username,password} returns {token} for users without two-step sign-in, or {mfaRequired:true,challenge}.
 - POST /admin/session/mfa {challenge,code} returns {token}. 401 invalid_code for a wrong or reused code; the challenge expires after five minutes or five wrong codes.
@@ -14,12 +14,15 @@ Admin routes use Authorization: Bearer with ADMIN_TOKEN or a console session tok
 - POST /admin/apps/:id/revoke {tenantId} disables the client and its key permanently.
 - PUT /admin/grants {tenantId,accountId,appId,permissions:["lookup","prepare","submit"],active:true} (409 not_active for a revoked account or client, or an account without consent)
 - PUT /admin/grants/batch {tenantId,changes:[{accountId,appId,permissions}]} applies up to 500 changes in one transaction; empty permissions end an assignment. Any invalid change rejects the whole batch (400 invalid_grant, 404 not_found outside the tenant, 409 not_active for new access to a revoked or unconsented account or a revoked client).
+- Webhooks: PUT /admin/apps/:id/webhook {tenantId,url}, POST …/webhook/rotate, …/webhook/test, …/webhook/remove {tenantId}, GET …/webhook?tenantId=. See docs/WEBHOOKS.md.
+- GET /admin/status: worker, queue, submissions waiting, webhook failures; owners also see the vault key id and values left on old keys.
 - GET /admin/audit/verify (owners) recomputes the audit hash chain: {ok,checked,unchained,brokenAt,head}.
 App routes use Authorization: Bearer APP_KEY.
 - GET /v1/accounts lists assigned active accounts with a consent record, and their scopes.
 - Each key (or each unknown key) may burst 30 requests, refilling at 2 per second; over that the API returns 429 rate_limited with Retry-After. Limits are per process.
 - GET /v1/lookups, POST /v1/accounts/:id/lookup {type,input} and GET /v1/jobs/:id run typed lookups through the portal worker (docs/PORTAL.md). With the default PORTAL_ADAPTER=disabled the lookup route returns 503.
 - Submissions (prepare a draft, request it, human approval in the console, reconciliation of uncertain results): see docs/SUBMISSIONS.md. POST /v1/accounts/:id/prepare and /submit are not used and return 503.
+- GET /metrics (Prometheus, off unless METRICS_TOKEN is set; Bearer METRICS_TOKEN). See docs/OPERATIONS.md.
 - GET /health reports process health only. GET /ready also checks the database (503 when unreachable); neither checks the APAD portal.
 No lookups or submissions against the live APAD portal: only the test fixture adapter exists, and submissions also need SUBMISSIONS_ENABLED=true. Use dummy credentials for testing.
 For Compose set POSTGRES_PASSWORD and DATABASE_URL with hostname db and matching URL-encoded password; generate ADMIN_TOKEN and VAULT_KEY independently. Do not expose the service publicly.

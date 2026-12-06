@@ -130,3 +130,4 @@ td.empty { text-align:center; padding:18px 10px; }
   .card td.empty { display:block; } .card td.empty::before { content:none; }
   .attention li { flex-direction:column; align-items:flex-start; }
 }
+#hooksecretbox{margin:4px 0 14px}#hookinfo{margin:12px 0}#hookactions{margin-bottom:20px}#hookcard h2+p+form{margin-top:4px}

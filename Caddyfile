@@ -1,0 +1,14 @@
+# TLS termination for the gateway (compose profile "tls"). Caddy obtains and renews a certificate for
+# DOMAIN automatically; DOMAIN must resolve to this host and ports 80 and 443 must be reachable.
+# Set TRUST_PROXY on the api service so client addresses (used by the throttles) come from this proxy.
+{$DOMAIN} {
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+	# /metrics is for your monitoring system; keep it off the public internet unless it must be.
+	@metrics path /metrics
+	respond @metrics 404
+	reverse_proxy api:3000
+}

@@ -6,7 +6,9 @@
     "start": "node src/server.js",
     "test": "node --test --test-concurrency=1 \"test/*.test.js\"",
     "worker": "node src/worker.js",
-    "reauth": "node scripts/reauth.js"
+    "reauth": "node scripts/reauth.js",
+    "rotate-vault-key": "node scripts/rotate-vault-key.js",
+    "verify": "node scripts/verify.js"
   },
   "engines": {
     "node": ">=22"
