@@ -49,6 +49,28 @@ function fixtureAdapter(baseUrl){
      return {signedIn:true,record:{found:true,reference:await text(page,'reference'),status:await text(page,'status'),validUntil:validUntil||null}};
     },
    },
+   // Vehicle lookup by plate number. Convention for every adapter: a plate lookup takes exactly
+   // {plate}, uppercase letters and digits with spaces removed (the SDK normalises it). The output
+   // fields here are the fixture's own; a real adapter's come from the real portal page.
+   'fixture.vehicle':{
+    description:'Test-only vehicle lookup by plate number on the fixture portal.',
+    input:{plate:{type:'string',pattern:/^[A-Z0-9]{2,12}$/,maxLength:12,description:'Plate number, uppercase, no spaces'}},
+    output:{
+     found:{type:'boolean'},
+     plate:{type:'string',maxLength:12},
+     status:{type:'enum',values:['active','expired','suspended'],nullable:true},
+     validUntil:{type:'date',nullable:true},
+     vehicleType:{type:'string',maxLength:40,nullable:true},
+    },
+    async run(page,{plate}){
+     const url=new URL('/vehicles',base);url.searchParams.set('plate',plate);
+     await page.goto(url.href,{waitUntil:'domcontentloaded'});
+     if(!(await isSignedIn(page)))return {signedIn:false};
+     if(await page.locator('[data-fixture="not-found"]').count())return {signedIn:true,record:{found:false,plate,status:null,validUntil:null,vehicleType:null}};
+     const v=async f=>(await page.locator(`[data-fixture="vehicle"] [data-field="${f}"]`).textContent())?.trim()??'';
+     return {signedIn:true,record:{found:true,plate:await v('plate'),status:await v('status'),validUntil:(await v('valid-until'))||null,vehicleType:(await v('vehicle-type'))||null}};
+    },
+   },
   },
   submissions:{
    'fixture.application':{

@@ -46,9 +46,20 @@ enum; every field required, `nullable` for "may be empty", unknown fields reject
   so they are never stored (unexpected failures are `portal_error`, plus the error class name).
 - The audit records the client, account and lookup type, never the input.
 
-The only lookup today is `fixture.record`, which exists for tests. **No APAD lookup types are
-defined**: their inputs, outputs and selectors will come from the real portal, studied with an
+The lookups today are `fixture.record` and `fixture.vehicle`, which exist for tests. **No APAD lookup
+types are defined**: their inputs, outputs and selectors will come from the real portal, studied with an
 authorised test account.
+
+### Vehicle data by plate number
+A lookup that finds a vehicle by its plate takes exactly one input field, `plate`: uppercase letters
+and digits, no spaces or hyphens (`^[A-Z0-9]{2,12}$`). Clients find it by that shape, so the SDK's
+`lookupVehicleByPlate` works with whichever adapter is configured, without knowing the type's name.
+The SDK normalises what people type (`"wxy 1234"` → `WXY1234`); the gateway itself refuses anything
+else rather than guessing. `fixture.vehicle` follows this convention, and its output fields (`found`,
+`plate`, `status`, `validUntil`, `vehicleType`) are test data only. The real lookup's output will be
+whatever the portal actually shows, once that is studied with an authorised account. Like any lookup,
+it needs the lookup permission on the account, and the plate is never written to the audit or the
+logs.
 
 ## Approved origins
 An adapter lists every origin the browser may reach. For the real portal this must include every

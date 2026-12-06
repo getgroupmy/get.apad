@@ -17,12 +17,12 @@ Admin routes use Authorization: Bearer with ADMIN_TOKEN or a console session tok
 - Webhooks: PUT /admin/apps/:id/webhook {tenantId,url}, POST …/webhook/rotate, …/webhook/test, …/webhook/remove {tenantId}, GET …/webhook?tenantId=. See docs/WEBHOOKS.md.
 - GET /admin/status: worker, queue, submissions waiting, webhook failures; owners also see the vault key id and values left on old keys.
 - GET /admin/audit/verify (owners) recomputes the audit hash chain: {ok,checked,unchained,brokenAt,head}.
-App routes use Authorization: Bearer APP_KEY.
+App routes use Authorization: Bearer APP_KEY. The full description is docs/openapi.json, also served at GET /v1/openapi.json; a JavaScript client is in sdk/ (sdk/README.md). Vehicle data by plate number uses the plate lookup convention in docs/PORTAL.md.
 - GET /v1/accounts lists assigned active accounts with a consent record, and their scopes.
 - Rate limits, shared across instances: each API client may burst 30 requests, refilling at 2 per second; an address sending keys that match no active client shares one such bucket; and every address is limited to bursts of 120 at 20 per second. Over a limit the API returns 429 rate_limited with Retry-After.
 - Every response carries X-Request-Id (a well-formed id sent by the proxy is kept). Unexpected errors return 500 {error:'request_failed',requestId} and are logged under that id; 413 payload_too_large and 415 unsupported_media_type keep their codes.
 - GET /v1/lookups, POST /v1/accounts/:id/lookup {type,input} and GET /v1/jobs/:id run typed lookups through the portal worker (docs/PORTAL.md). With the default PORTAL_ADAPTER=disabled the lookup route returns 503.
-- Submissions (prepare a draft, request it, human approval in the console, reconciliation of uncertain results): see docs/SUBMISSIONS.md. POST /v1/accounts/:id/prepare and /submit are not used and return 503.
+- Submissions (prepare a draft, request it, human approval in the console, reconciliation of uncertain results): see docs/SUBMISSIONS.md.
 - GET /metrics (Prometheus, off unless METRICS_TOKEN is set; Bearer METRICS_TOKEN). See docs/OPERATIONS.md.
 - GET /health reports process health only. GET /ready also checks the database (503 when unreachable); neither checks the APAD portal.
 No lookups or submissions against the live APAD portal: only the test fixture adapter exists, and submissions also need SUBMISSIONS_ENABLED=true. Use dummy credentials for testing.

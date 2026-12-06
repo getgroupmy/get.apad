@@ -131,7 +131,10 @@ api.get('/v1/jobs/:id',async(r,p)=>{if(!uuid(r.params.id))return p.code(400).sen
  if(!permits(await grantFor(r,job.account_id),'lookup'))return p.code(403).send({error:'forbidden'});
  return {id:job.id,accountId:job.account_id,type:job.lookup,status:job.status,error:job.error?(CLIENT_ERRORS.has(job.error)?job.error:'portal_error'):null,createdAt:job.created_at,finishedAt:job.finished_at,
   result:job.output_ciphertext?JSON.parse(unseal(job.output_ciphertext,jobContext(job.tenant_id,job.id))):null,resultExpired:job.status==='succeeded'&&!job.output_ciphertext};});
-api.post('/v1/accounts/:id/:scope',async(r,p)=>{const {id,scope}=r.params;if(!uuid(id)||!scopes.includes(scope))return p.code(400).send({error:'invalid_request'});const result=await db.query('SELECT g.*,(a.active AND a.consent_at IS NOT NULL) AS account_active,s.active AS app_active FROM apps s JOIN grants g ON g.tenant_id=s.tenant_id AND g.app_id=s.id JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id WHERE s.key_hash=$1 AND a.id=$2',[hash(token(r)),id]);if(!permits(result.rows[0],scope))return p.code(403).send({error:'forbidden'});return p.code(503).send({error:'portal_adapter_not_enabled'});});
+// OpenAPI description of /v1 (docs/openapi.json), with this gateway's address. No key needed.
+const openapi=JSON.parse(await readFile(new URL('../docs/openapi.json',import.meta.url),'utf8'));
+if(String(process.env.PUBLIC_URL||'').startsWith('https://'))openapi.servers=[{url:process.env.PUBLIC_URL.replace(/\/$/,'')}];
+api.get('/v1/openapi.json',async(r,p)=>p.header('Cache-Control','public, max-age=300').send(openapi));
 // Submissions. An API client prepares a draft (prepare scope) and asks for it to be sent (submit scope);
 // only a named console user can approve it, for the exact payload hash they saw. Nothing is ever
 // resent automatically: see db/005.sql for the life cycle and src/worker.js for execution.

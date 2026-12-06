@@ -1,0 +1,102 @@
+# get-apad-client
+
+A JavaScript client for the GET.APAD `/v1` API. It has no dependencies and runs on Node 18+ or any
+runtime with `fetch`. Types are in `index.d.ts`. The API is described in `docs/openapi.json`, which
+the gateway also serves at `GET /v1/openapi.json`.
+
+The gateway is not production ready, and nothing here talks to the live APAD portal. The examples use
+the test portal's lookup types (`fixture.record`, `fixture.vehicle`) and submission type
+(`fixture.application`).
+
+```js
+import {GetApadClient} from './sdk/index.js';
+
+const apad = new GetApadClient({baseUrl: 'https://gateway.example.org', apiKey: process.env.GETAPAD_KEY});
+const [account] = await apad.listAccounts();          // accounts this key has any grant on, with permissions
+const job = await apad.lookupAndWait(account.id, 'fixture.record', {reference: 'ABC-123'});
+if (job.status === 'succeeded') console.log(job.result);
+```
+
+- `baseUrl` must be `https://`. Plain `http://` is accepted only for localhost.
+- The key is kept out of `JSON.stringify(client)` and out of error messages. Keep it server side and
+  never ship it to a browser.
+- Every failure is a `GetApadError` carrying `status`, `code` (the gateway's `error`), `fields` for
+  validation errors, `currentStatus` for state conflicts, `requestId` (quote it when reporting a
+  problem) and `retryAfter`.
+
+## Vehicle data by plate number
+
+```js
+const job = await apad.lookupVehicleByPlate(account.id, 'wxy 1234');
+if (job.status === 'succeeded' && job.result.found) console.log(job.result);
+```
+
+The client normalises the plate (`"wxy 1234"` and `"WXY-1234"` both become `WXY1234`). It then finds
+the gateway's plate lookup, which is the one lookup type whose input is exactly `{plate}`, and waits
+for the result. If the gateway offers more than one such lookup, pass `{type}` to choose. The call
+fails with `no_plate_lookup` when there is none, and with `invalid_plate` when the plate is not 2–12
+letters and digits. The client needs the lookup permission on the account. The result fields depend
+on the lookup: the test portal's are `found`, `plate`, `status`, `validUntil` and `vehicleType`. The
+convention is described in docs/PORTAL.md.
+
+## Lookups
+
+`lookup()` queues a job and returns `{jobId}`. `getJob()` reads it, and `waitForJob()` polls until it
+reaches `succeeded`, `failed`, `needs_reauth` or `cancelled`. On `needs_reauth`, an operator has to
+sign the account in again from the console. Polling counts against the key's rate limit (30 requests,
+refilled at 2 per second), so keep `intervalMs` at a second or more, or use the `lookup.finished`
+webhook instead.
+
+## Submissions
+
+```js
+const s = await apad.prepareAndRequest(account.id, {
+  type: 'fixture.application',
+  idempotencyKey: order.id,              // the same key and payload return the same draft
+  payload: {applicant: 'Alice Tan', vehicles: 3, startDate: '2027-01-01'},
+});
+// s.status === 'pending_approval': a named person must approve this exact payload in the console.
+const done = await apad.waitForSubmission(s.id);
+```
+
+`prepareAndRequest` creates the draft, checks that the gateway's `payloadHash` equals the SHA-256 of
+the payload you sent (`payloadHash()` uses the gateway's canonical JSON), and only then asks for
+submission. If the hashes differ, it stops with `payload_hash_mismatch` and nothing is requested.
+Nothing reaches the portal until a person approves. `uncertain` is not a final status, because the
+gateway is still checking whether the portal received the submission. The gateway never retries a
+submission blindly, and you should not either: to repeat a request, reuse the same idempotency key.
+
+## Retries
+
+The client retries only `429 rate_limited`, waiting as long as `Retry-After` asks (at most 30 s,
+`maxRetries` times; the default is 3). Other errors are returned to you as they are, including
+`429 queue_full`, which means the account's queue is full and is not a rate limit. Requests time out
+after `timeoutMs` (default 30 s).
+
+## Webhooks
+
+```js
+import {verifyWebhook} from './sdk/index.js';
+const event = verifyWebhook(req.headers, rawBody, [currentSecret, previousSecret]); // throws on a bad signature
+```
+
+Verify the raw bytes before you parse them. Pass the previous secret too for 24 hours after a rotation.
+Notices carry ids and statuses only; fetch the details with `getJob` or `getSubmission`, where access
+is checked again. Each delivery has an id (`event.id`, also in `X-GetApad-Delivery`), and the gateway
+may send it more than once, so ignore repeats. `examples/webhook-receiver.js` does all of this and can
+be used as a starting point.
+
+## Examples
+
+- `examples/client-demo.js`: command-line tour (accounts, lookups, a plate lookup, submit, status).
+  Set `GETAPAD_URL` and `GETAPAD_KEY`.
+- `examples/webhook-receiver.js`: a verifying receiver. Set `GETAPAD_WEBHOOK_SECRET` and optionally
+  `GETAPAD_URL` and `GETAPAD_KEY` to fetch details.
+
+`test/sdk-integration.test.js` runs both against a local gateway, worker and the test portal: plate
+lookups, a submission with operator approval, and verified webhooks. It needs a PostgreSQL database
+it may write to (it is skipped otherwise):
+
+```bash
+TEST_DATABASE_URL=postgres://user:password@127.0.0.1:5432/getapad_test node --test test/sdk-integration.test.js
+```

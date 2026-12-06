@@ -35,7 +35,7 @@ test('typed lookups through the API and worker against PostgreSQL and a fake por
 
  // Discovery and validation, all before anything reaches the portal.
  await req('/v1/lookups',{key:'nope',status:401});
- const types=await req('/v1/lookups',{key:app.key});assert.deepEqual(types.map(x=>x.type),['fixture.record']);assert.equal(types[0].input.reference.pattern,'^[A-Z0-9-]{1,20}$');
+ const types=await req('/v1/lookups',{key:app.key});assert.deepEqual(types.map(x=>x.type),['fixture.record','fixture.vehicle']);assert.equal(types[0].input.reference.pattern,'^[A-Z0-9-]{1,20}$');
  const ask=(reference,{key=app.key,acc=account,status=202,type='fixture.record'}={})=>req(`/v1/accounts/${acc}/lookup`,{method:'POST',key,body:{type,input:{reference}},status});
  await ask('ABC-123',{key:other.key,status:403});
  await ask('ABC-123',{type:'apad.anything',status:400});
@@ -77,6 +77,4 @@ test('typed lookups through the API and worker against PostgreSQL and a fake por
  // The portal ends the session: the lookup reports it and new lookups are refused until a person signs in.
  portal.expireAll();const signedOut=await wait((await ask('ABC-123')).jobId);assert.equal(signedOut.status,'needs_reauth');assert.equal(signedOut.error,'not_signed_in');
  assert.equal((await ask('ABC-123',{status:409})).error,'needs_reauth');
- // prepare and submit remain unavailable.
- await req(`/v1/accounts/${account}/prepare`,{method:'POST',key:other.key,status:503});
 });

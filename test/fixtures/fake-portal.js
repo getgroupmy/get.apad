@@ -22,6 +22,12 @@ export const FIXTURE_RECORDS={
  'BROKEN':{status:'wibble',validUntil:'31/01/2027'},
 };
 
+// Fixture vehicles, keyed by plate with spaces removed. Invented test data, not APAD's fields.
+export const FIXTURE_VEHICLES={
+ 'WXY1234':{status:'active',validUntil:'2027-03-31',vehicleType:'Bus'},
+ 'JKL88':{status:'expired',validUntil:'2025-12-31',vehicleType:'Taxi'},
+};
+
 export async function startFakePortal({username='fixture-user',password='fixture-pass'}={}){
  const sessions=new Set(),beacons=[],lookups=[],applications=[];let homeHits=0;
  // A second origin the portal pages try to contact; the gateway must block it.
@@ -56,6 +62,13 @@ export async function startFakePortal({username='fixture-user',password='fixture
    if(!signedIn)return toLogin();
    const ref=url.searchParams.get('yourref')||'',hit=applications.find(a=>a.yourref&&a.yourref===ref);
    return html('<main data-fixture="signed-in">'+(hit?`<p data-fixture="receipt">${esc(hit.receipt)}</p>`:'<p data-fixture="not-found">No application</p>')+'</main>');
+  }
+  if(url.pathname==='/vehicles'){
+   if(!signedIn)return toLogin();
+   const plate=url.searchParams.get('plate')||'';lookups.push('plate:'+plate);
+   const v=FIXTURE_VEHICLES[plate];
+   const body=v?`<dl data-fixture="vehicle"><dt>Plate</dt><dd data-field="plate">${esc(plate)}</dd><dt>Status</dt><dd data-field="status">${esc(v.status)}</dd><dt>Valid until</dt><dd data-field="valid-until">${esc(v.validUntil)}</dd><dt>Type</dt><dd data-field="vehicle-type">${esc(v.vehicleType)}</dd></dl>`:'<p data-fixture="not-found">No vehicle found</p>';
+   return html(`<main data-fixture="signed-in">${body}</main>`);
   }
   if(url.pathname==='/records'){
    if(!signedIn)return toLogin();

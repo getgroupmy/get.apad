@@ -52,7 +52,8 @@ test('console sessions and tenant isolation against PostgreSQL',{skip:!process.e
  const app=await req('/admin/apps',{method:'POST',token:op,body:{tenantId:a.id,name:'App'}});
  await req('/admin/grants',{method:'PUT',token:op,body:{tenantId:a.id,accountId:account.id,appId:app.id,permissions:['lookup']}});
  const visible=await req('/v1/accounts',{token:app.key});assert.equal(visible.length,1);assert.equal(visible[0].id,account.id);
- await req('/v1/accounts/'+account.id+'/submit',{method:'POST',token:app.key,status:403});
+ // Lookup permission only: preparing a submission is refused before anything else is checked.
+ await req('/v1/accounts/'+account.id+'/submissions',{method:'POST',token:app.key,body:{type:'x',idempotencyKey:'key-12345',payload:{}},status:403});
  await req('/v1/accounts/'+account.id+'/lookup',{method:'POST',token:app.key,status:503});
  // Many-to-many batch editing: all or nothing, tenant-checked, viewers refused.
  {const acc2=await req('/admin/accounts',{method:'POST',token:op,body:{tenantId:a.id,label:'Second',username:'dummy',password:'dummy',...consent}});const app2=await req('/admin/apps',{method:'POST',token:op,body:{tenantId:a.id,name:'App 2'}});

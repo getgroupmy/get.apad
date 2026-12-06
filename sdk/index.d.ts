@@ -1,0 +1,59 @@
+export type Permission = 'lookup' | 'prepare' | 'submit';
+export interface Account { id: string; label: string; scopes: Permission[] }
+export interface FieldSchema {
+  type: 'string' | 'date' | 'boolean' | 'integer' | 'enum';
+  nullable?: boolean; pattern?: string; maxLength?: number; values?: string[];
+  min?: number; max?: number; description?: string;
+}
+export type Schema = Record<string, FieldSchema>;
+export interface LookupType { type: string; description?: string; input: Schema; output: Schema }
+export interface SubmissionType { type: string; description?: string; payload: Schema; receipt: Schema }
+export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'needs_reauth' | 'cancelled';
+export interface Job {
+  id: string; accountId: string; type: string | null; status: JobStatus; error: string | null;
+  createdAt: string; finishedAt: string | null;
+  result: Record<string, unknown> | null; resultExpired: boolean;
+}
+export type SubmissionStatus = 'draft' | 'pending_approval' | 'approved' | 'submitting' | 'submitted' | 'rejected'
+  | 'not_submitted' | 'uncertain' | 'declined' | 'cancelled';
+export interface Submission {
+  id: string; accountId: string; type: string; status: SubmissionStatus; payloadHash: string; attempts: number;
+  error: string | null; createdAt: string; updatedAt: string; receipt: Record<string, unknown> | null;
+}
+export interface WebhookEvent<T = Record<string, unknown>> {
+  id: string; event: 'submission.updated' | 'lookup.finished' | 'webhook.test'; createdAt: string; data: T;
+}
+
+export declare class GetApadError extends Error {
+  status: number; code: string; fields?: string[]; currentStatus?: string; requestId?: string; retryAfter?: number;
+}
+export declare const JOB_FINAL: readonly JobStatus[];
+export declare const SUBMISSION_FINAL: readonly SubmissionStatus[];
+
+export declare class GetApadClient {
+  constructor(options: { baseUrl: string; apiKey: string; fetch?: typeof fetch; maxRetries?: number; timeoutMs?: number });
+  listAccounts(): Promise<Account[]>;
+  listLookups(): Promise<LookupType[]>;
+  lookup(accountId: string, type: string, input: Record<string, unknown>): Promise<{ jobId: string; status: 'queued' }>;
+  getJob(jobId: string): Promise<Job>;
+  waitForJob(jobId: string, opts?: { timeoutMs?: number; intervalMs?: number }): Promise<Job>;
+  lookupAndWait(accountId: string, type: string, input: Record<string, unknown>, opts?: { timeoutMs?: number; intervalMs?: number }): Promise<Job>;
+  lookupVehicleByPlate(accountId: string, plate: string, opts?: { type?: string; timeoutMs?: number; intervalMs?: number }): Promise<Job>;
+  submissionTypes(): Promise<SubmissionType[]>;
+  createDraft(accountId: string, draft: { type: string; idempotencyKey: string; payload: Record<string, unknown> }): Promise<Submission>;
+  getSubmission(id: string): Promise<Submission>;
+  requestSubmission(id: string, payloadHash: string): Promise<Submission>;
+  cancelSubmission(id: string): Promise<Submission>;
+  prepareAndRequest(accountId: string, draft: { type: string; idempotencyKey: string; payload: Record<string, unknown> }): Promise<Submission>;
+  waitForSubmission(id: string, opts?: { timeoutMs?: number; intervalMs?: number }): Promise<Submission>;
+}
+
+export declare function normalizePlate(plate: string): string;
+export declare function canonicalJson(value: unknown): string;
+export declare function payloadHash(payload: unknown): string;
+export declare function verifyWebhook(
+  headers: Record<string, string | string[] | undefined> | Headers,
+  rawBody: string | Buffer,
+  secrets: string | string[],
+  opts?: { toleranceSec?: number; now?: number }
+): WebhookEvent;
