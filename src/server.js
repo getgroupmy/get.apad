@@ -23,6 +23,7 @@ import {csvCell,csvLines} from './csv.js';
 import {SEVERITIES,FORMATS,listAlerts,acknowledge,channelView,setChannel,removeChannel,startAlerts,evaluateAlerts} from './alerts.js';
 import {FIELDS as RETENTION_FIELDS,LIMITS as RETENTION_LIMITS,policyFor,runRetention,eraseAccount} from './retention.js';
 import {MAX_ITEMS as MAX_BATCH_ITEMS,MAX_RUNNING_PER_APP as MAX_RUNNING_BATCHES,createBatch,cancelBatch,itemCounts,batchView,batchItems} from './batches.js';
+import {sandboxAdapter,startSandbox,KEY_PREFIX as SANDBOX_KEY_PREFIX,sealEmptySession} from './sandbox.js';
 import {ALL,KINDS,QuotaExceeded,countUsage,clientUsage,headroom,checkTimezone,currentPeriod,scopeOf,timezone} from './usage.js';
 const log=createLogger('api');
 // Refuses unsafe settings (always for weak secrets; with NODE_ENV=production for everything in scripts/preflight.js).
@@ -32,6 +33,13 @@ currentKeyId(); // also checks VAULT_PREVIOUS_KEYS
 const db=new pg.Pool({connectionString:DATABASE_URL});
 // Portal adapter: 'disabled' unless configured. Loaded at startup so a bad setting fails fast.
 const portal=loadAdapter();
+// Sandbox organisations (db/012.sql, src/sandbox.js) get the same types, simulated; never a portal.
+const sandbox=sandboxAdapter(portal),sandboxEnabled=()=>process.env.SANDBOX_ENABLED!=='false';
+const adapterFor=isSandbox=>isSandbox?sandbox:portal;
+// Whether an organisation is a sandbox. It can never change (db/012.sql), so it is cached.
+const sandboxTenants=new Map();
+async function isSandbox(tenantId){const k=String(tenantId).toLowerCase();if(!sandboxTenants.has(k)){const r=(await db.query('SELECT sandbox FROM tenants WHERE id=$1',[k])).rows[0];if(!r)return false;sandboxTenants.set(k,r.sandbox);}return sandboxTenants.get(k);}
+const newAppKey=isSandbox=>(isSandbox?SANDBOX_KEY_PREFIX:'')+randomBytes(32).toString('hex');
 // Apply db/*.sql in order. Every file is idempotent; the advisory lock stops two instances migrating at once.
 {const dir=new URL('../db/',import.meta.url),c=await db.connect();try{await c.query('SELECT pg_advisory_lock(hashtext($1))',['getapad_migrate']);for(const f of (await readdir(dir)).filter(f=>f.endsWith('.sql')).sort())await c.query(await readFile(new URL(f,dir),'utf8'));}finally{await c.query('SELECT pg_advisory_unlock(hashtext($1))',['getapad_migrate']);c.release();}}
 // Usage months follow USAGE_TIMEZONE (default UTC); an unknown zone stops start-up.
@@ -71,18 +79,24 @@ api.addHook('onRequest',async(r,p)=>{if(!r.url.startsWith('/v1/'))return;
 const assets=[['/console','admin.html','text/html; charset=utf-8'],['/console/admin.css','admin.css','text/css; charset=utf-8'],['/console/admin.js','admin.js','text/javascript; charset=utf-8']];
 for(const [path,file,type] of assets)api.get(path,async(r,p)=>p.header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'").type(type).send(await readFile(new URL('./static/'+file,import.meta.url),'utf8')));
 api.get('/',async(r,p)=>p.redirect('/console'));
-api.get('/admin/snapshot',{preHandler:admin},async(r)=>{const queries={tenants:'SELECT id,name FROM tenants ORDER BY name,id',accounts:'SELECT tenant_id,id,label,active,consent_by,consent_reference,consent_at,revoked_by,revoked_at,erased_at,erased_by,erasure_reference FROM accounts ORDER BY label,id',apps:'SELECT tenant_id,id,name,active,key_issued_at,revoked_by,revoked_at,webhook_url,webhook_secret_issued_at,webhook_previous_until FROM apps ORDER BY name,id',grants:'SELECT tenant_id,account_id,app_id,scopes,active FROM grants ORDER BY tenant_id,account_id,app_id',audit:'SELECT tenant_id,actor,action,target,created_at FROM audit ORDER BY id DESC LIMIT 200',sessions:'SELECT tenant_id,account_id,status,imported_by,imported_at,checked_at FROM browser_sessions ORDER BY imported_at',submissions:'SELECT tenant_id,id,account_id,app_id,type,payload_hash,status,attempts,requested_at,approved_by,approved_at,error,created_at,updated_at,content_purged_at FROM submissions ORDER BY created_at DESC LIMIT 200',jobs:'SELECT tenant_id,id,account_id,app_id,kind,lookup,submission_id,status,requested_by,error,created_at,started_at,finished_at FROM jobs ORDER BY created_at DESC LIMIT 100'};const results=await Promise.all(Object.entries(queries).map(async([key,sql])=>{if(r.actor.role==='owner')return [key,(await db.query(sql)).rows];const col=key==='tenants'?'id':'tenant_id';const filtered=sql.replace(' ORDER BY ', ' WHERE '+col+'=$1 ORDER BY ');return [key,(await db.query(filtered,[r.actor.tenant_id])).rows];}));return Object.fromEntries(results);});
+api.get('/admin/snapshot',{preHandler:admin},async(r)=>{const queries={tenants:'SELECT id,name,sandbox FROM tenants ORDER BY name,id',accounts:'SELECT tenant_id,id,label,active,consent_by,consent_reference,consent_at,revoked_by,revoked_at,erased_at,erased_by,erasure_reference FROM accounts ORDER BY label,id',apps:'SELECT tenant_id,id,name,active,key_issued_at,revoked_by,revoked_at,webhook_url,webhook_secret_issued_at,webhook_previous_until FROM apps ORDER BY name,id',grants:'SELECT tenant_id,account_id,app_id,scopes,active FROM grants ORDER BY tenant_id,account_id,app_id',audit:'SELECT tenant_id,actor,action,target,created_at FROM audit ORDER BY id DESC LIMIT 200',sessions:'SELECT tenant_id,account_id,status,imported_by,imported_at,checked_at FROM browser_sessions ORDER BY imported_at',submissions:'SELECT tenant_id,id,account_id,app_id,type,payload_hash,status,attempts,requested_at,approved_by,approved_at,error,created_at,updated_at,content_purged_at FROM submissions ORDER BY created_at DESC LIMIT 200',jobs:'SELECT tenant_id,id,account_id,app_id,kind,lookup,submission_id,status,requested_by,error,created_at,started_at,finished_at FROM jobs ORDER BY created_at DESC LIMIT 100'};const results=await Promise.all(Object.entries(queries).map(async([key,sql])=>{if(r.actor.role==='owner')return [key,(await db.query(sql)).rows];const col=key==='tenants'?'id':'tenant_id';const filtered=sql.replace(' ORDER BY ', ' WHERE '+col+'=$1 ORDER BY ');return [key,(await db.query(filtered,[r.actor.tenant_id])).rows];}));return Object.fromEntries(results);});
 api.get('/health',async()=>({status:'ok',liveAutomation:false}));
 // Readiness: process up and database reachable. Says nothing about the APAD portal (not connected).
 api.get('/ready',async(r,p)=>{try{await db.query('SELECT 1');return {status:'ready',database:'ok',liveAutomation:false};}catch{return p.code(503).send({status:'not_ready',database:'unreachable',liveAutomation:false});}});
-api.post('/admin/tenants',{preHandler:owner},async(r,p)=>{const {name}=r.body||{};if(typeof name!=='string'||!name.trim())return p.code(400).send({error:'invalid_name'});const id=randomUUID();await transaction(async c=>{await c.query('INSERT INTO tenants VALUES($1,$2)',[id,name]);await audit(c,id,r.actor.username,'tenant.create',id);});return {id};});
-api.post('/admin/accounts',{preHandler:write},async(r,p)=>{const {tenantId,label,username,password,consent,consentReference}=r.body||{};if(!uuid(tenantId)||![label,username,password].every(x=>typeof x==='string'&&x.length>0))return p.code(400).send({error:'invalid_account'});if(consent!==true||typeof consentReference!=='string'||!consentReference.trim()||consentReference.length>200)return p.code(400).send({error:'consent_required'});const id=randomUUID();await transaction(async c=>{await c.query('INSERT INTO accounts(tenant_id,id,label,credential_ciphertext,consent_by,consent_reference,consent_at) VALUES($1,$2,$3,$4,$5,$6,now())',[tenantId,id,label,seal(JSON.stringify({username,password}),tenantId+'/'+id),r.actor.username,consentReference.trim()]);await audit(c,tenantId,r.actor.username,'account.create',id);await audit(c,tenantId,r.actor.username,'account.consent',id);});return {id,status:'unverified'};});
-api.post('/admin/apps',{preHandler:write},async(r,p)=>{const {tenantId,name}=r.body||{};if(!uuid(tenantId)||typeof name!=='string'||!name.trim())return p.code(400).send({error:'invalid_app'});const id=randomUUID(),key=randomBytes(32).toString('hex');await transaction(async c=>{await c.query('INSERT INTO apps(tenant_id,id,name,key_hash) VALUES($1,$2,$3,$4)',[tenantId,id,name,hash(key)]);await audit(c,tenantId,r.actor.username,'app.create',id);});return {id,key};});
+api.post('/admin/tenants',{preHandler:owner},async(r,p)=>{const {name,sandbox:sb=false}=r.body||{};if(typeof name!=='string'||!name.trim())return p.code(400).send({error:'invalid_name'});if(typeof sb!=='boolean')return p.code(400).send({error:'invalid_request'});if(sb&&!sandboxEnabled())return p.code(403).send({error:'sandbox_disabled'});const id=randomUUID();await transaction(async c=>{await c.query('INSERT INTO tenants(id,name,sandbox) VALUES($1,$2,$3)',[id,name,sb]);await audit(c,id,r.actor.username,'tenant.create',id+(sb?' sandbox':''));});return {id,sandbox:sb};});
+// A sandbox account is a test account: a label only, no credentials and no account holder, with a
+// simulated signed-in session.
+async function createSandboxAccount(r,p){const {tenantId,label}=r.body;if(typeof label!=='string'||!label.trim()||label.length>200)return p.code(400).send({error:'invalid_account'});const id=randomUUID();
+ await transaction(async c=>{await c.query("INSERT INTO accounts(tenant_id,id,label,credential_ciphertext,consent_by,consent_reference,consent_at) VALUES($1,$2,$3,'',$4,'Sandbox test account: no account holder',now())",[tenantId,id,label.trim(),r.actor.username]);
+  await c.query("INSERT INTO browser_sessions(tenant_id,account_id,state_ciphertext,status,imported_by,checked_at) VALUES($1,$2,$3,'valid',$4,now())",[tenantId,id,sealEmptySession(tenantId,id),r.actor.username]);
+  await audit(c,tenantId,r.actor.username,'account.create',id+' sandbox');});return {id,status:'sandbox'};}
+api.post('/admin/accounts',{preHandler:write},async(r,p)=>{if(uuid(r.body?.tenantId)&&await isSandbox(r.body.tenantId))return createSandboxAccount(r,p);const {tenantId,label,username,password,consent,consentReference}=r.body||{};if(!uuid(tenantId)||![label,username,password].every(x=>typeof x==='string'&&x.length>0))return p.code(400).send({error:'invalid_account'});if(consent!==true||typeof consentReference!=='string'||!consentReference.trim()||consentReference.length>200)return p.code(400).send({error:'consent_required'});const id=randomUUID();await transaction(async c=>{await c.query('INSERT INTO accounts(tenant_id,id,label,credential_ciphertext,consent_by,consent_reference,consent_at) VALUES($1,$2,$3,$4,$5,$6,now())',[tenantId,id,label,seal(JSON.stringify({username,password}),tenantId+'/'+id),r.actor.username,consentReference.trim()]);await audit(c,tenantId,r.actor.username,'account.create',id);await audit(c,tenantId,r.actor.username,'account.consent',id);});return {id,status:'unverified'};});
+api.post('/admin/apps',{preHandler:write},async(r,p)=>{const {tenantId,name}=r.body||{};if(!uuid(tenantId)||typeof name!=='string'||!name.trim())return p.code(400).send({error:'invalid_app'});const id=randomUUID(),key=newAppKey(await isSandbox(tenantId));await transaction(async c=>{await c.query('INSERT INTO apps(tenant_id,id,name,key_hash) VALUES($1,$2,$3,$4)',[tenantId,id,name,hash(key)]);await audit(c,tenantId,r.actor.username,'app.create',id);});return {id,key};});
 api.put('/admin/grants',{preHandler:write},async(r,p)=>{const {tenantId,accountId,appId,permissions,active=true}=r.body||{};if(![tenantId,accountId,appId].every(uuid)||!Array.isArray(permissions)||!permissions.every(x=>scopes.includes(x))||typeof active!=='boolean')return p.code(400).send({error:'invalid_grant'});if(active){const live=await db.query('SELECT (SELECT active AND consent_at IS NOT NULL FROM accounts WHERE tenant_id=$1 AND id=$2) AS account,(SELECT active FROM apps WHERE tenant_id=$1 AND id=$3) AS app',[tenantId,accountId,appId]);if(!live.rows[0].account||!live.rows[0].app)return p.code(409).send({error:'not_active'});}await transaction(async c=>{await c.query('INSERT INTO grants(tenant_id,account_id,app_id,scopes,active) VALUES($1,$2,$3,$4,$5) ON CONFLICT(tenant_id,account_id,app_id) DO UPDATE SET scopes=EXCLUDED.scopes,active=EXCLUDED.active',[tenantId,accountId,appId,permissions,active]);await audit(c,tenantId,r.actor.username,'grant.update',accountId+'/'+appId);});return {ok:true};});
 // Revoking an account withdraws consent: credentials are wiped and it can never be served again.
 api.post('/admin/accounts/:id/revoke',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});const ok=await transaction(async c=>{const q=await c.query("UPDATE accounts SET active=false,credential_ciphertext='',revoked_by=$3,revoked_at=now() WHERE tenant_id=$1 AND id=$2 AND revoked_at IS NULL RETURNING id",[tenantId,r.params.id,r.actor.username]);if(!q.rowCount)return false;await c.query('UPDATE grants SET active=false WHERE tenant_id=$1 AND account_id=$2',[tenantId,r.params.id]);await c.query('DELETE FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2',[tenantId,r.params.id]);await c.query("UPDATE jobs SET status='cancelled',finished_at=now(),error='account_revoked' WHERE tenant_id=$1 AND account_id=$2 AND status='queued'",[tenantId,r.params.id]);await c.query("UPDATE submissions SET status=CASE WHEN status='approved' THEN 'not_submitted' ELSE 'cancelled' END,error='account_revoked',updated_at=now() WHERE tenant_id=$1 AND account_id=$2 AND status IN ('draft','pending_approval','approved')",[tenantId,r.params.id]);await audit(c,tenantId,r.actor.username,'account.revoke',r.params.id);return true;});return ok?{ok:true}:p.code(404).send({error:'not_found'});});
 // Rotation replaces the key at once: the old key stops working immediately.
-api.post('/admin/apps/:id/rotate',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});const key=randomBytes(32).toString('hex');const ok=await transaction(async c=>{const q=await c.query('UPDATE apps SET key_hash=$3,key_issued_at=now() WHERE tenant_id=$1 AND id=$2 AND active RETURNING id',[tenantId,r.params.id,hash(key)]);if(!q.rowCount)return false;await audit(c,tenantId,r.actor.username,'app.rotate_key',r.params.id);return true;});return ok?{key}:p.code(404).send({error:'not_found'});});
+api.post('/admin/apps/:id/rotate',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});const key=newAppKey(await isSandbox(tenantId));const ok=await transaction(async c=>{const q=await c.query('UPDATE apps SET key_hash=$3,key_issued_at=now() WHERE tenant_id=$1 AND id=$2 AND active RETURNING id',[tenantId,r.params.id,hash(key)]);if(!q.rowCount)return false;await audit(c,tenantId,r.actor.username,'app.rotate_key',r.params.id);return true;});return ok?{key}:p.code(404).send({error:'not_found'});});
 api.post('/admin/apps/:id/revoke',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});const ok=await transaction(async c=>{const q=await c.query('UPDATE apps SET active=false,revoked_by=$3,revoked_at=now() WHERE tenant_id=$1 AND id=$2 AND active RETURNING id',[tenantId,r.params.id,r.actor.username]);if(!q.rowCount)return false;await audit(c,tenantId,r.actor.username,'app.revoke',r.params.id);return true;});return ok?{ok:true}:p.code(404).send({error:'not_found'});});
 // Recomputes the audit hash chain. head is the latest hash: record it outside the database so that
 // deleting the newest rows (which the chain alone cannot reveal) is detectable too.
@@ -97,32 +111,34 @@ api.put('/admin/grants/batch',{preHandler:write},async(r,p)=>{const {tenantId,ch
   return 'ok';});
  if(result!=='ok'){return p.code(result==='not_found'?404:409).send({error:result});}return {updated:changes.length};});
 // ---- Portal sessions (milestone 3). No route returns session contents. ----
-api.get('/admin/portal',{preHandler:admin},async()=>({...describe(portal),submissionsEnabled:process.env.SUBMISSIONS_ENABLED==='true'}));
+api.get('/admin/portal',{preHandler:admin},async()=>({...describe(portal),submissionsEnabled:process.env.SUBMISSIONS_ENABLED==='true',sandbox:{enabled:sandboxEnabled(),lookups:Object.keys(sandbox.lookups),submissions:Object.keys(sandbox.submissions)}}));
 const liveAccount=async(c,tenantId,id)=>(await c.query('SELECT 1 FROM accounts WHERE tenant_id=$1 AND id=$2 AND active AND consent_at IS NOT NULL',[tenantId,id])).rowCount===1;
 // Import a session captured by scripts/reauth.js after a person signed in to the portal themselves.
 // Only cookies and storage for the adapter's approved origins are kept; the rest is discarded.
-api.put('/admin/accounts/:id/session',{preHandler:write,bodyLimit:524288},async(r,p)=>{if(!portal)return p.code(503).send({error:'portal_adapter_not_enabled'});const {tenantId,storageState}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id)||!storageState||!Array.isArray(storageState.cookies)||(storageState.origins!==undefined&&!Array.isArray(storageState.origins)))return p.code(400).send({error:'invalid_session'});
+api.put('/admin/accounts/:id/session',{preHandler:write,bodyLimit:524288},async(r,p)=>{if(uuid(r.body?.tenantId)&&await isSandbox(r.body.tenantId))return p.code(409).send({error:'sandbox_account'});if(!portal)return p.code(503).send({error:'portal_adapter_not_enabled'});const {tenantId,storageState}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id)||!storageState||!Array.isArray(storageState.cookies)||(storageState.origins!==undefined&&!Array.isArray(storageState.origins)))return p.code(400).send({error:'invalid_session'});
  const state=filterState(storageState,portal.origins);if(!state.cookies.length)return p.code(400).send({error:'no_portal_cookies'});
  const ok=await transaction(async c=>{if(!(await liveAccount(c,tenantId,r.params.id)))return false;await c.query("INSERT INTO browser_sessions(tenant_id,account_id,state_ciphertext,status,imported_by) VALUES($1,$2,$3,'unchecked',$4) ON CONFLICT(tenant_id,account_id) DO UPDATE SET state_ciphertext=EXCLUDED.state_ciphertext,status='unchecked',imported_by=EXCLUDED.imported_by,imported_at=now(),checked_at=NULL",[tenantId,r.params.id,seal(JSON.stringify(state),sessionContext(tenantId,r.params.id)),r.actor.username]);await audit(c,tenantId,r.actor.username,'session.import',r.params.id);return true;});
  return ok?{cookies:state.cookies.length,status:'unchecked'}:p.code(409).send({error:'not_active'});});
 api.post('/admin/accounts/:id/session/clear',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});const ok=await transaction(async c=>{const q=await c.query('DELETE FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2',[tenantId,r.params.id]);if(!q.rowCount)return false;await audit(c,tenantId,r.actor.username,'session.clear',r.params.id);return true;});return ok?{ok:true}:p.code(404).send({error:'not_found'});});
 // Queue a check that the stored session is still signed in. One job runs per account at a time.
-api.post('/admin/accounts/:id/session/check',{preHandler:write},async(r,p)=>{if(!portal)return p.code(503).send({error:'portal_adapter_not_enabled'});const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});
+api.post('/admin/accounts/:id/session/check',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});if(!adapterFor(await isSandbox(tenantId)))return p.code(503).send({error:'portal_adapter_not_enabled'});
  const out=await transaction(async c=>{if(!(await liveAccount(c,tenantId,r.params.id)))return 'not_active';if(!(await c.query('SELECT 1 FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2',[tenantId,r.params.id])).rowCount)return 'no_session';const id=await enqueue(c,{tenantId,accountId:r.params.id,kind:'session_check',requestedBy:r.actor.username});if(!id)return 'queue_full';await audit(c,tenantId,r.actor.username,'session.check',r.params.id);return {jobId:id};});
  if(typeof out==='string')return p.code(out==='queue_full'?429:409).send({error:out});return p.code(202).send(out);});
-api.get('/v1/accounts',async(r,p)=>{const result=await db.query('SELECT a.id,a.label,g.scopes FROM apps s JOIN grants g ON g.tenant_id=s.tenant_id AND g.app_id=s.id JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id WHERE s.key_hash=$1 AND s.active AND g.active AND a.active AND a.consent_at IS NOT NULL',[hash(token(r))]);const app=await db.query('SELECT id FROM apps WHERE key_hash=$1 AND active',[hash(token(r))]);if(!app.rowCount)return p.code(401).send({error:'unauthorized'});return result.rows;});
+api.get('/v1/accounts',async(r,p)=>{const result=await db.query('SELECT a.id,a.label,g.scopes FROM apps s JOIN grants g ON g.tenant_id=s.tenant_id AND g.app_id=s.id JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id WHERE s.key_hash=$1 AND s.active AND g.active AND a.active AND a.consent_at IS NOT NULL',[hash(token(r))]);if(!(await appFor(r)))return p.code(401).send({error:'unauthorized'});return result.rows;});
 // API clients. Each call resolves the client from its key and rechecks tenant, client, account and scope.
 const GRANT_SQL='SELECT g.*,(a.active AND a.consent_at IS NOT NULL) AS account_active,s.active AS app_active FROM apps s JOIN grants g ON g.tenant_id=s.tenant_id AND g.app_id=s.id JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id WHERE s.key_hash=$1 AND a.id=$2';
-const appFor=async r=>(await db.query('SELECT id,tenant_id FROM apps WHERE key_hash=$1 AND active',[hash(token(r))])).rows[0];
+// Also marks the request as a sandbox one: its responses then carry X-GetApad-Sandbox: true.
+const appFor=async r=>{const a=(await db.query('SELECT s.id,s.tenant_id,t.sandbox FROM apps s JOIN tenants t ON t.id=s.tenant_id WHERE s.key_hash=$1 AND s.active',[hash(token(r))])).rows[0];if(a?.sandbox)r.sandbox=true;return a;};
+api.addHook('onSend',async(r,p,payload)=>{if(r.sandbox)p.header('X-GetApad-Sandbox','true');return payload;});
 const grantFor=async(r,accountId)=>(await db.query(GRANT_SQL,[hash(token(r)),accountId])).rows[0];
 // Job errors an API client may see; anything else is reported as portal_error.
 const CLIENT_ERRORS=new Set(['not_signed_in','no_session','navigation_blocked','invalid_result','invalid_input','unknown_lookup','input_expired','account_not_active','forbidden','lease_expired: outcome unknown','job_timeout','account_revoked']);
-api.get('/v1/lookups',async(r,p)=>{if(!(await appFor(r)))return p.code(401).send({error:'unauthorized'});return describeLookups(portal);});
+api.get('/v1/lookups',async(r,p)=>{const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});return describeLookups(adapterFor(app.sandbox));});
 api.post('/v1/accounts/:id/lookup',async(r,p)=>{const {id}=r.params;if(!uuid(id))return p.code(400).send({error:'invalid_request'});
  const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});
  if(!permits(await grantFor(r,id),'lookup'))return p.code(403).send({error:'forbidden'});
- if(!portal)return p.code(503).send({error:'portal_adapter_not_enabled'});
- const {type,input}=r.body||{};const lookup=typeof type==='string'&&Object.hasOwn(portal.lookups||{},type)?portal.lookups[type]:null;
+ const ad=adapterFor(app.sandbox);if(!ad)return p.code(503).send({error:'portal_adapter_not_enabled'});
+ const {type,input}=r.body||{};const lookup=typeof type==='string'&&Object.hasOwn(ad.lookups||{},type)?ad.lookups[type]:null;
  if(!lookup)return p.code(400).send({error:'unknown_lookup'});
  const v=validate(lookup.input,input);if(!v.ok)return p.code(400).send({error:'invalid_input',fields:v.fields});
  const out=await transaction(async c=>{if(!(await liveAccount(c,app.tenant_id,id)))return 'not_active';const sess=(await c.query('SELECT status FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2',[app.tenant_id,id])).rows[0];if(!sess)return 'no_session';if(sess.status==='needs_reauth')return 'needs_reauth';
@@ -231,8 +247,8 @@ const clientItem=i=>({...i,error:i.error?(BATCH_ERRORS.has(i.error)?i.error:'por
 api.post('/v1/accounts/:id/batches',{bodyLimit:262144},async(r,p)=>{const {id}=r.params;if(!uuid(id))return p.code(400).send({error:'invalid_request'});
  const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});
  if(!permits(await grantFor(r,id),'lookup'))return p.code(403).send({error:'forbidden'});
- if(!portal)return p.code(503).send({error:'portal_adapter_not_enabled'});
- const {type,items,idempotencyKey}=r.body||{};const lookup=typeof type==='string'&&Object.hasOwn(portal.lookups||{},type)?portal.lookups[type]:null;
+ const ad=adapterFor(app.sandbox);if(!ad)return p.code(503).send({error:'portal_adapter_not_enabled'});
+ const {type,items,idempotencyKey}=r.body||{};const lookup=typeof type==='string'&&Object.hasOwn(ad.lookups||{},type)?ad.lookups[type]:null;
  if(!lookup)return p.code(400).send({error:'unknown_lookup'});
  if(!Array.isArray(items)||!items.length||items.length>MAX_BATCH_ITEMS)return p.code(400).send({error:'invalid_items',max:MAX_BATCH_ITEMS});
  if(idempotencyKey!==undefined&&(typeof idempotencyKey!=='string'||!IDEMPOTENCY.test(idempotencyKey)))return p.code(400).send({error:'invalid_idempotency_key'});
@@ -306,12 +322,12 @@ async function clientSubmission(r,p,scopesNeeded){
  const grant=await grantFor(r,sub.account_id);if(!scopesNeeded.some(s=>permits(grant,s))){p.code(403).send({error:'forbidden'});return null;}
  return {app,sub};
 }
-api.get('/v1/submission-types',async(r,p)=>{if(!(await appFor(r)))return p.code(401).send({error:'unauthorized'});return describeSubmissions(portal);});
+api.get('/v1/submission-types',async(r,p)=>{const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});return describeSubmissions(adapterFor(app.sandbox));});
 api.post('/v1/accounts/:id/submissions',async(r,p)=>{const {id}=r.params;if(!uuid(id))return p.code(400).send({error:'invalid_request'});
  const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});
  if(!permits(await grantFor(r,id),'prepare'))return p.code(403).send({error:'forbidden'});
- if(!portal)return p.code(503).send({error:'portal_adapter_not_enabled'});
- const {type,idempotencyKey,payload}=r.body||{};const def=typeof type==='string'&&Object.hasOwn(portal.submissions||{},type)?portal.submissions[type]:null;
+ const ad=adapterFor(app.sandbox);if(!ad)return p.code(503).send({error:'portal_adapter_not_enabled'});
+ const {type,idempotencyKey,payload}=r.body||{};const def=typeof type==='string'&&Object.hasOwn(ad.submissions||{},type)?ad.submissions[type]:null;
  if(!def)return p.code(400).send({error:'unknown_submission_type'});
  if(typeof idempotencyKey!=='string'||!IDEMPOTENCY.test(idempotencyKey))return p.code(400).send({error:'invalid_idempotency_key'});
  const v=validate(def.payload,payload);if(!v.ok)return p.code(400).send({error:'invalid_payload',fields:v.fields});
@@ -346,13 +362,11 @@ api.get('/admin/submissions/:id',{preHandler:admin},async(r,p)=>{const tenantId=
  // The decrypted payload is shown only to people who could approve it (operators and owners), not viewers.
  const canApprove=allowed(r.actor,tenantId,true);
  return {...subView(sub,{payload:canApprove}),payloadHidden:!canApprove,appId:sub.app_id,idempotencyKey:sub.idempotency_key,approvedBy:sub.approved_by,approvedAt:sub.approved_at,requestedAt:sub.requested_at};});
-api.post('/admin/submissions/:id/approve',{preHandler:write},async(r,p)=>{const {tenantId,payloadHash:h}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id)||typeof h!=='string'||!HASH.test(h))return p.code(400).send({error:'invalid_request'});
- // A named person, not the shared bootstrap token, approves.
- if(!r.actor.id)return p.code(403).send({error:'named_user_required'});
- if(!portal)return p.code(503).send({error:'portal_adapter_not_enabled'});
- if(!submissionsEnabled())return p.code(503).send({error:'submissions_disabled'});
- const out=await transaction(async c=>{
-  const sub=(await c.query('SELECT * FROM submissions WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[tenantId,r.params.id])).rows[0];if(!sub)return 'not_found';
+// Approval of the exact payload (by hash), in one transaction, queueing the submit job. Returns {jobId}
+// or an error code. by is who approved: a named console user, or for a sandbox only, the sandbox client.
+async function approveSubmission({tenantId,id,hash:h,by}){
+ return transaction(async c=>{
+  const sub=(await c.query('SELECT * FROM submissions WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[tenantId,id])).rows[0];if(!sub)return 'not_found';
   if(!['pending_approval','not_submitted'].includes(sub.status))return 'invalid_state';
   if(h!==sub.payload_hash)return 'hash_mismatch';
   // Removed by retention or erasure: there is nothing left to send.
@@ -361,22 +375,45 @@ api.post('/admin/submissions/:id/approve',{preHandler:write},async(r,p)=>{const 
   if(!permits(g,'submit'))return 'client_not_permitted';
   const sess=(await c.query('SELECT status FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2',[tenantId,sub.account_id])).rows[0];
   if(!sess)return 'no_session';if(sess.status==='needs_reauth')return 'needs_reauth';
-  await c.query("UPDATE submissions SET status='approved',approved_by=$3,approved_at=now(),approved_hash=$4,attempts=attempts+1,error=NULL,updated_at=now() WHERE tenant_id=$1 AND id=$2",[tenantId,sub.id,r.actor.username,h]);
-  const jobId=await enqueue(c,{tenantId,accountId:sub.account_id,appId:sub.app_id,kind:'submit',requestedBy:r.actor.username,submissionId:sub.id});
+  await c.query("UPDATE submissions SET status='approved',approved_by=$3,approved_at=now(),approved_hash=$4,attempts=attempts+1,error=NULL,updated_at=now() WHERE tenant_id=$1 AND id=$2",[tenantId,sub.id,by,h]);
+  const jobId=await enqueue(c,{tenantId,accountId:sub.account_id,appId:sub.app_id,kind:'submit',requestedBy:by,submissionId:sub.id});
   if(!jobId)throw Object.assign(Error('queue_full'),{queueFull:true});
-  await audit(c,tenantId,r.actor.username,'submission.approve',sub.id+' '+h);return {jobId};
+  await audit(c,tenantId,by,'submission.approve',sub.id+' '+h);return {jobId};
  }).catch(e=>{if(e.queueFull)return 'queue_full';throw e;});
- if(typeof out==='string')return p.code(out==='not_found'?404:out==='queue_full'?429:409).send({error:out});return p.code(202).send(out);});
+}
+const approved=(p,out)=>typeof out==='string'?p.code(out==='not_found'?404:out==='queue_full'?429:409).send({error:out}):p.code(202).send(out);
+api.post('/admin/submissions/:id/approve',{preHandler:write},async(r,p)=>{const {tenantId,payloadHash:h}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id)||typeof h!=='string'||!HASH.test(h))return p.code(400).send({error:'invalid_request'});
+ // A named person, not the shared bootstrap token, approves.
+ if(!r.actor.id)return p.code(403).send({error:'named_user_required'});
+ // In a sandbox nothing is sent anywhere, so neither the adapter nor SUBMISSIONS_ENABLED is needed.
+ if(!(await isSandbox(tenantId))){if(!portal)return p.code(503).send({error:'portal_adapter_not_enabled'});if(!submissionsEnabled())return p.code(503).send({error:'submissions_disabled'});}
+ return approved(p,await approveSubmission({tenantId,id:r.params.id,hash:h,by:r.actor.username}));});
 api.post('/admin/submissions/:id/decline',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});
  const ok=await transaction(async c=>{const q=await c.query("UPDATE submissions SET status='declined',error='declined',updated_at=now() WHERE tenant_id=$1 AND id=$2 AND status IN ('pending_approval','not_submitted') RETURNING id",[tenantId,r.params.id]);if(q.rowCount)await audit(c,tenantId,r.actor.username,'submission.decline',r.params.id);return q.rowCount===1;});
  return ok?{ok:true}:p.code(409).send({error:'invalid_state'});});
 // Searches the portal for an uncertain submission (read-only). Never resends it.
-api.post('/admin/submissions/:id/reconcile',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});if(!portal)return p.code(503).send({error:'portal_adapter_not_enabled'});
+api.post('/admin/submissions/:id/reconcile',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});if(!adapterFor(await isSandbox(tenantId)))return p.code(503).send({error:'portal_adapter_not_enabled'});
  const out=await transaction(async c=>{const sub=(await c.query('SELECT account_id,status FROM submissions WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[tenantId,r.params.id])).rows[0];if(!sub)return 'not_found';if(sub.status!=='uncertain')return 'invalid_state';
   if((await c.query("SELECT 1 FROM jobs WHERE submission_id=$1 AND status IN ('queued','running')",[r.params.id])).rowCount)return 'already_queued';
   const jobId=await enqueue(c,{tenantId,accountId:sub.account_id,kind:'reconcile',requestedBy:r.actor.username,submissionId:r.params.id});if(!jobId)return 'queue_full';
   await audit(c,tenantId,r.actor.username,'submission.reconcile',r.params.id);return {jobId};});
  if(typeof out==='string')return p.code(out==='not_found'?404:out==='queue_full'?429:409).send({error:out});return p.code(202).send(out);});
+
+// ---- Sandbox-only shortcuts (src/sandbox.js). A live client gets 404: these routes do not exist for it. ----
+// What a person does in a live organisation, done by the sandbox client itself so it can test end to end.
+// Sign the account in again (after SBX401 or a cleared session).
+async function sandboxSignIn(tenantId,accountId,by){return transaction(async c=>{if(!(await liveAccount(c,tenantId,accountId)))return false;
+ await c.query("INSERT INTO browser_sessions(tenant_id,account_id,state_ciphertext,status,imported_by,checked_at) VALUES($1,$2,$3,'valid',$4,now()) ON CONFLICT(tenant_id,account_id) DO UPDATE SET status='valid',checked_at=now(),imported_by=EXCLUDED.imported_by,imported_at=now()",[tenantId,accountId,sealEmptySession(tenantId,accountId),by]);
+ await audit(c,tenantId,by,'session.sandbox_sign_in',accountId);return true;});}
+api.post('/v1/sandbox/accounts/:id/sign-in',async(r,p)=>{if(!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});if(!app.sandbox)return p.code(404).send({error:'not_found'});
+ const g=await grantFor(r,r.params.id);if(!scopes.some(s=>permits(g,s)))return p.code(403).send({error:'forbidden'});
+ return (await sandboxSignIn(app.tenant_id,r.params.id.toLowerCase(),'app:'+app.id))?{status:'valid'}:p.code(409).send({error:'not_active'});});
+// Approve the client's own submission, as an operator would. Sandbox only: live submissions always need a named person.
+api.post('/v1/sandbox/submissions/:id/approve',async(r,p)=>{const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});if(!app.sandbox)return p.code(404).send({error:'not_found'});
+ const x=await clientSubmission(r,p,['submit']);if(!x)return;const {payloadHash:h}=r.body||{};if(typeof h!=='string'||!HASH.test(h))return p.code(400).send({error:'invalid_request'});
+ return approved(p,await approveSubmission({tenantId:app.tenant_id,id:x.sub.id,hash:h,by:'app:'+app.id}));});
+api.post('/admin/accounts/:id/sandbox/sign-in',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});if(!(await isSandbox(tenantId)))return p.code(404).send({error:'not_found'});
+ return (await sandboxSignIn(tenantId,r.params.id.toLowerCase(),r.actor.username))?{status:'valid'}:p.code(409).send({error:'not_active'});});
 
 // ---- Webhooks (milestone 6). The secret is shown once, when issued or rotated. ----
 const appRow=(c,tenantId,id)=>c.query('SELECT * FROM apps WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[tenantId,id]).then(q=>q.rows[0]);
@@ -444,6 +481,7 @@ api.get('/admin/status',{preHandler:admin},async r=>status(db,r.actor.role==='ow
 
 const dispatcher=process.env.WEBHOOKS_ENABLED==='false'?null:startDispatcher(db);
 const alerter=process.env.ALERTS_ENABLED==='false'?null:startAlerts(db,{portalEnabled:!!portal,log});
+const sandboxRunner=sandboxEnabled()?startSandbox(db,{adapter:sandbox,log}):null;
 // Housekeeping, safe to run on every instance: expired sign-in state, idle rate-limit buckets, workers
 // gone for a day, and the retention purge (src/retention.js; one instance at a time).
 async function housekeeping(){
@@ -454,6 +492,6 @@ async function housekeeping(){
   retention:await runRetention(db)};
 }
 const housekeeper=setInterval(()=>housekeeping().then(n=>log.debug({counts:n},'housekeeping'),e=>log.warn({err:errorInfo(e)},'housekeeping failed')),Number(process.env.HOUSEKEEPING_MS||600000));housekeeper.unref();
-for(const sig of ['SIGINT','SIGTERM'])process.once(sig,async()=>{log.info({signal:sig},'shutting down');clearInterval(housekeeper);dispatcher?.stop();alerter?.stop();await api.close().catch(()=>{});await db.end().catch(()=>{});process.exit(0);});
+for(const sig of ['SIGINT','SIGTERM'])process.once(sig,async()=>{log.info({signal:sig},'shutting down');clearInterval(housekeeper);dispatcher?.stop();alerter?.stop();sandboxRunner?.stop();await api.close().catch(()=>{});await db.end().catch(()=>{});process.exit(0);});
 await api.listen({host:'0.0.0.0',port:Number(process.env.PORT||3000)});
 log.info({port:Number(process.env.PORT||3000),adapter:portal?.name||'disabled',vaultKey:currentKeyId()},'api started');

@@ -3,6 +3,7 @@
 import {randomUUID} from 'node:crypto';
 import {seal} from './vault.js';
 import {jobContext} from './portal/session.js';
+import {permits} from './policy.js';
 
 export const LEASE_SECONDS=120;
 export const MAX_QUEUED_PER_ACCOUNT=5;
@@ -22,14 +23,30 @@ export async function enqueue(c,{tenantId,accountId,appId=null,kind,requestedBy,
  return id;
 }
 
+// Re-check, at execution time, everything that allowed the job to be queued.
+export async function stillAllowed(db,job){
+ const a=await db.query('SELECT active,consent_at FROM accounts WHERE tenant_id=$1 AND id=$2',[job.tenant_id,job.account_id]);
+ if(!a.rows[0]?.active||!a.rows[0].consent_at)return 'account_not_active';
+ const scope=JOB_SCOPE[job.kind];
+ if(job.app_id){
+  if(!scope)return 'forbidden';
+  const g=await db.query('SELECT g.*,(a.active AND a.consent_at IS NOT NULL) AS account_active,s.active AS app_active FROM grants g JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id JOIN apps s ON s.tenant_id=g.tenant_id AND s.id=g.app_id WHERE g.tenant_id=$1 AND g.account_id=$2 AND g.app_id=$3',[job.tenant_id,job.account_id,job.app_id]);
+  if(!permits(g.rows[0],scope))return 'forbidden';
+ }
+ return null;
+}
+
 // Oldest queued job whose account has nothing running. If another worker starts a job for the same
 // account between our SELECT and UPDATE, the unique index rejects ours and we try the next one.
-export async function claim(db,worker){
+// sandbox: true takes only sandbox organisations' jobs (src/sandbox.js), false only live ones; the
+// portal worker always passes false, so a sandbox job can never reach a portal.
+export async function claim(db,worker,{sandbox}={}){
+ if(typeof sandbox!=='boolean')throw Error('claim needs sandbox: true or false');
  for(let tries=0;tries<5;tries++){
   const c=await db.connect();
   try{
    await c.query('BEGIN');
-   const q=await c.query(`SELECT id FROM jobs j WHERE status='queued' AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.tenant_id=j.tenant_id AND r.account_id=j.account_id AND r.status='running') ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1`);
+   const q=await c.query(`SELECT id FROM jobs j WHERE status='queued' AND (SELECT sandbox FROM tenants t WHERE t.id=j.tenant_id)=$1 AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.tenant_id=j.tenant_id AND r.account_id=j.account_id AND r.status='running') ORDER BY created_at FOR UPDATE OF j SKIP LOCKED LIMIT 1`,[sandbox]);
    if(!q.rowCount){await c.query('ROLLBACK');return null;}
    const u=await c.query(`UPDATE jobs SET status='running',worker=$2,started_at=now(),lease_until=now()+make_interval(secs=>$3) WHERE id=$1 RETURNING id,tenant_id,account_id,app_id,kind,lookup,input_ciphertext,submission_id`,[q.rows[0].id,worker,LEASE_SECONDS]);
    await c.query('COMMIT');return u.rows[0];

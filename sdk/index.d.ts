@@ -77,6 +77,12 @@ export declare class GetApadClient {
   createDraft(accountId: string, draft: { type: string; idempotencyKey: string; payload: Record<string, unknown> }): Promise<Submission>;
   getSubmission(id: string): Promise<Submission>;
   requestSubmission(id: string, payloadHash: string): Promise<Submission>;
+  /** True for a sandbox key (sbx_…). */
+  readonly sandbox: boolean;
+  /** Sandbox keys only (404 otherwise): approve this client's own submission. */
+  sandboxApprove(id: string, payloadHash: string): Promise<{ jobId: string }>;
+  /** Sandbox keys only (404 otherwise): sign a test account in again. */
+  sandboxSignIn(accountId: string): Promise<{ status: 'valid' }>;
   cancelSubmission(id: string): Promise<Submission>;
   prepareAndRequest(accountId: string, draft: { type: string; idempotencyKey: string; payload: Record<string, unknown> }): Promise<Submission>;
   waitForSubmission(id: string, opts?: { timeoutMs?: number; intervalMs?: number }): Promise<Submission>;

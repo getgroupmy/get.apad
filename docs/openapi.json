@@ -3,7 +3,7 @@
  "info": {
   "title": "GET.APAD gateway API",
   "version": "0.1.0",
-  "description": "API for applications connected to a GET.APAD gateway. An application authenticates with its own API key and can reach only the APAD accounts, and only the actions (lookup, prepare, submit), that an administrator assigned to it. It never receives portal credentials. Submissions are sent only after a named person approves the exact payload hash in the console. Status changes can also be pushed to the application by signed webhooks (docs/WEBHOOKS.md).\n\nThis gateway is a development foundation: the live APAD portal adapter does not exist yet; with the default configuration lookup and submission routes return 503 `portal_adapter_not_enabled`."
+  "description": "API for applications connected to a GET.APAD gateway. An application authenticates with its own API key and can reach only the APAD accounts, and only the actions (lookup, prepare, submit), that an administrator assigned to it. It never receives portal credentials. Submissions are sent only after a named person approves the exact payload hash in the console. Status changes can also be pushed to the application by signed webhooks (docs/WEBHOOKS.md).\n\nThis gateway is a development foundation: the live APAD portal adapter does not exist yet; with the default configuration lookup and submission routes return 503 `portal_adapter_not_enabled`.\n\nSandbox keys (`sbx_…`) belong to sandbox organisations: the same routes and types, run against a simulated portal, with responses marked `X-GetApad-Sandbox: true`. Special input values act out portal outcomes (docs/SANDBOX.md)."
  },
  "servers": [
   {
@@ -31,6 +31,10 @@
   },
   {
    "name": "Batches"
+  },
+  {
+   "name": "Sandbox",
+   "description": "Shortcuts that exist only for sandbox keys."
   }
  ],
  "paths": {
@@ -1602,6 +1606,234 @@
       }
      }
     ]
+   }
+  },
+  "/v1/sandbox/accounts/{accountId}/sign-in": {
+   "post": {
+    "operationId": "sandboxSignIn",
+    "summary": "Sandbox: sign a test account in again",
+    "description": "Sandbox keys only. Does what a person does in a live organisation after a portal sign-in is needed (for example after the special lookup input `SBX401`): the test account's simulated session becomes valid again. Needs any permission on the account. A live key gets 404. See docs/SANDBOX.md.",
+    "tags": [
+     "Sandbox"
+    ],
+    "parameters": [
+     {
+      "name": "accountId",
+      "in": "path",
+      "required": true,
+      "description": "APAD account id",
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "status": {
+           "type": "string",
+           "enum": [
+            "valid"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "`invalid_request`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "`forbidden`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "`not_found`: not a sandbox key.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "`not_active`: the account is revoked.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "`rate_limited`: retry after the number of seconds in Retry-After.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/sandbox/submissions/{submissionId}/approve": {
+   "post": {
+    "operationId": "sandboxApprove",
+    "summary": "Sandbox: approve your own submission",
+    "description": "Sandbox keys only. Does what a named operator does in the console of a live organisation: approves this exact payload hash and queues the simulated sending. Live submissions can only ever be approved by a person; a live key gets 404. Needs the `submit` permission. See docs/SANDBOX.md.",
+    "tags": [
+     "Sandbox"
+    ],
+    "parameters": [
+     {
+      "name": "submissionId",
+      "in": "path",
+      "required": true,
+      "description": "Submission id",
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "payloadHash"
+        ],
+        "properties": {
+         "payloadHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "Approved; the simulated sending is queued.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "properties": {
+          "jobId": {
+           "type": "string",
+           "format": "uuid"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "`invalid_request`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "`forbidden`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "`not_found`: not a sandbox key, or no such submission of this client.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "`invalid_state`, `hash_mismatch`, `content_purged`, `client_not_permitted`, `no_session` or `needs_reauth`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "`rate_limited` or `queue_full`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
    }
   }
  },

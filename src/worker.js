@@ -7,8 +7,7 @@ import {randomBytes} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {chromium} from 'playwright';
 import {seal,unseal} from './vault.js';
-import {claim,finish,renew,expireLeases,markUncertain,JOB_SCOPE} from './jobs.js';
-import {permits} from './policy.js';
+import {claim,finish,renew,expireLeases,markUncertain,stillAllowed} from './jobs.js';
 import {feedBatches} from './batches.js';
 import {loadAdapter} from './portal/adapters.js';
 import {filterState} from './portal/origins.js';
@@ -19,19 +18,6 @@ import {enforceConfig} from './config.js';
 import {createLogger,errorInfo} from './log.js';
 
 const JOB_TIMEOUT_MS=Number(process.env.WORKER_JOB_TIMEOUT_MS||60000);
-
-// Re-check, at execution time, everything that allowed the job to be queued.
-async function stillAllowed(db,job){
- const a=await db.query('SELECT active,consent_at FROM accounts WHERE tenant_id=$1 AND id=$2',[job.tenant_id,job.account_id]);
- if(!a.rows[0]?.active||!a.rows[0].consent_at)return 'account_not_active';
- const scope=JOB_SCOPE[job.kind];
- if(job.app_id){
-  if(!scope)return 'forbidden';
-  const g=await db.query('SELECT g.*,(a.active AND a.consent_at IS NOT NULL) AS account_active,s.active AS app_active FROM grants g JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id JOIN apps s ON s.tenant_id=g.tenant_id AND s.id=g.app_id WHERE g.tenant_id=$1 AND g.account_id=$2 AND g.app_id=$3',[job.tenant_id,job.account_id,job.app_id]);
-  if(!permits(g.rows[0],scope))return 'forbidden';
- }
- return null;
-}
 
 // Rejects after ms; the timer is always cleared so it cannot hold the process open after shutdown.
 function withTimeout(promise,ms){let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('job_timeout')),ms);})]).finally(()=>clearTimeout(timer));}
@@ -210,8 +196,8 @@ async function main(){
   await expireLeases(db);
   if(Date.now()-lastBeat>10000){lastBeat=Date.now();await heartbeat(db,worker,adapter.name,running.size).catch(()=>{});}
   // Queue what fits of running bulk lookups; a failure here must not stop the worker running jobs.
-  await feedBatches(db,adapter).catch(e=>log.error({err:errorInfo(e)},'batch feed failed'));
-  if(running.size<concurrency){const job=await claim(db,worker);if(job){const p=logged(job).finally(()=>running.delete(p));running.add(p);continue;}}
+  await feedBatches(db,adapter,{sandbox:false}).catch(e=>log.error({err:errorInfo(e)},'batch feed failed'));
+  if(running.size<concurrency){const job=await claim(db,worker,{sandbox:false});if(job){const p=logged(job).finally(()=>running.delete(p));running.add(p);continue;}}
   await sleep(poll);
  }
  log.info({worker,running:running.size},'worker stopping');

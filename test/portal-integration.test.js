@@ -55,7 +55,7 @@ test('portal sessions, worker, account lock and origin blocking against PostgreS
  await req(`/admin/accounts/${account2}/session`,{method:'PUT',body:{tenantId,storageState:state}});
  const queue=async a=>(await req(`/admin/accounts/${a}/session/check`,{method:'POST',body:{tenantId},status:202})).jobId;
  const [a1,a2,b1]=[await queue(account),await queue(account),await queue(account2)];
- const first=await claim(db,'w1'),second=await claim(db,'w2'),third=await claim(db,'w3');
+ const first=await claim(db,'w1',{sandbox:false}),second=await claim(db,'w2',{sandbox:false}),third=await claim(db,'w3',{sandbox:false});
  assert.equal(first.id,a1);assert.equal(second.id,b1,'second worker skips the locked account');assert.equal(third,null,'nothing else may start');
  await assert.rejects(db.query("UPDATE jobs SET status='running' WHERE id=$1",[a2]),e=>e.code==='23505');
  // An expired lease is recorded as an unknown outcome, never re-run.
