@@ -76,7 +76,8 @@ test('monthly quotas at every level, usage for clients and operators, CSV export
  const sdkX=new GetApadClient({baseUrl:base,apiKey:X.key}),ux=await sdkX.getUsage();
  assert.equal(ux.period,monthIn(TZ));assert.equal(ux.timezone,TZ);
  assert.deepEqual({lookup:ux.lookup,submission:ux.submission},{lookup:{used:3,remaining:0},submission:{used:0,remaining:null}});
- assert.deepEqual(ux.accounts.map(a=>[a.accountId,a.lookup]),[[C,{used:1,remaining:0}],[A,{used:2,remaining:0}],[B,{used:0,remaining:0}]]);
+ // Accounts come back in label order, which depends on the database's collation, so compare by id.
+ assert.deepEqual(Object.fromEntries(ux.accounts.map(a=>[a.accountId,a.lookup])),{[A]:{used:2,remaining:0},[B]:{used:0,remaining:0},[C]:{used:1,remaining:0}});
  const uz=await new GetApadClient({baseUrl:base,apiKey:Z.key}).getUsage();
  assert.deepEqual(uz.lookup,{used:2,remaining:0},'the organisation quota is used up');
  await assert.rejects(new GetApadClient({baseUrl:base,apiKey:W.key}).lookup(C,'fixture.record',{reference:'ABC-123'}),e=>e.code==='quota_exceeded'&&e.quota.scope==='tenant'&&e.quota.limit===9);
