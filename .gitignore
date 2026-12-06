@@ -3,4 +3,4 @@ node_modules/
 *.session
 playwright/.auth/
 # Portal discovery runs: masked, but review before sharing (docs/DISCOVERY.md)
-discovery/
+/discovery/
