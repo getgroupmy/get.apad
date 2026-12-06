@@ -29,7 +29,7 @@ jobs:
       - run: npm install
       # Chromium for the worker and re-authentication tests (against a local fake portal only).
       - run: npx playwright install --with-deps chromium
-      - run: node --check src/server.js && node --check src/worker.js && node --check scripts/reauth.js && node --check scripts/rotate-vault-key.js && node --check scripts/verify.js && node --check scripts/preflight.js && bash -n scripts/pg-env.sh && bash -n scripts/backup.sh && bash -n scripts/restore.sh && node --check src/static/admin.js && node --check sdk/index.js && node --check examples/client-demo.js && node --check examples/webhook-receiver.js
+      - run: node --check src/server.js && node --check src/worker.js && node --check scripts/reauth.js && node --check scripts/discover.js && node --check scripts/rotate-vault-key.js && node --check scripts/verify.js && node --check scripts/preflight.js && bash -n scripts/pg-env.sh && bash -n scripts/backup.sh && bash -n scripts/restore.sh && node --check src/static/admin.js && node --check sdk/index.js && node --check examples/client-demo.js && node --check examples/webhook-receiver.js
       # pg_dump, pg_restore and psql from the same postgres:16 image as the service, so the backup and
       # restore test uses client tools matching the server (newer pg_dump output may not load into 16).
       - name: PostgreSQL 16 client tools

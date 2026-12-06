@@ -1,6 +1,6 @@
 // Portal adapters drive one portal. There is deliberately NO adapter for the real APAD portal yet:
 // its pages must first be studied with an APAD-authorised test account (CLAUDE.md), and selectors
-// must not be invented. Until then the only choices are 'disabled' (default) and 'fixture', which
+// must not be invented (scripts/discover.js and docs/DISCOVERY.md are how they get studied). Until then the only choices are 'disabled' (default) and 'fixture', which
 // targets the fake portal in test/fixtures and refuses any non-loopback address.
 //
 // An adapter provides:

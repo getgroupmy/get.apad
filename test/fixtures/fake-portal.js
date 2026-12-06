@@ -24,8 +24,8 @@ export const FIXTURE_RECORDS={
 
 // Fixture vehicles, keyed by plate with spaces removed. Invented test data, not APAD's fields.
 export const FIXTURE_VEHICLES={
- 'WXY1234':{status:'active',validUntil:'2027-03-31',vehicleType:'Bus'},
- 'JKL88':{status:'expired',validUntil:'2025-12-31',vehicleType:'Taxi'},
+ 'WXY1234':{status:'active',validUntil:'2027-03-31',vehicleType:'Bus',owner:'Alice Tan',ownerId:'900101-14-5678',registered:'14/02/2019'},
+ 'JKL88':{status:'expired',validUntil:'2025-12-31',vehicleType:'Taxi',owner:'Bob Lim',ownerId:'850505-10-1234',registered:'01/07/2015'},
 };
 
 export async function startFakePortal({username='fixture-user',password='fixture-pass'}={}){
@@ -63,12 +63,18 @@ export async function startFakePortal({username='fixture-user',password='fixture
    const ref=url.searchParams.get('yourref')||'',hit=applications.find(a=>a.yourref&&a.yourref===ref);
    return html('<main data-fixture="signed-in">'+(hit?`<p data-fixture="receipt">${esc(hit.receipt)}</p>`:'<p data-fixture="not-found">No application</p>')+'</main>');
   }
+  // Signed-in pages for the discovery kit: a navigation bar and a search form.
+  const nav='<header><nav><a href="/home">Home</a> <a href="/vehicles/search">Vehicles</a> <a href="/logout">Sign out</a></nav></header>';
+  if(url.pathname==='/vehicles/search'){
+   if(!signedIn)return toLogin();
+   return html(`${nav}<main data-fixture="signed-in"><h1>Vehicle search</h1><form action="/vehicles" method="get"><input type="hidden" name="token" value="t-${randomBytes(4).toString('hex')}"><label for="plate">Plate number</label><input id="plate" name="plate" maxlength="12" required><button type="submit">Search</button></form></main>`);
+  }
   if(url.pathname==='/vehicles'){
    if(!signedIn)return toLogin();
    const plate=url.searchParams.get('plate')||'';lookups.push('plate:'+plate);
    const v=FIXTURE_VEHICLES[plate];
-   const body=v?`<dl data-fixture="vehicle"><dt>Plate</dt><dd data-field="plate">${esc(plate)}</dd><dt>Status</dt><dd data-field="status">${esc(v.status)}</dd><dt>Valid until</dt><dd data-field="valid-until">${esc(v.validUntil)}</dd><dt>Type</dt><dd data-field="vehicle-type">${esc(v.vehicleType)}</dd></dl>`:'<p data-fixture="not-found">No vehicle found</p>';
-   return html(`<main data-fixture="signed-in">${body}</main>`);
+   const body=v?`<dl data-fixture="vehicle"><dt>Plate</dt><dd data-field="plate">${esc(plate)}</dd><dt>Status</dt><dd data-field="status">${esc(v.status)}</dd><dt>Valid until</dt><dd data-field="valid-until">${esc(v.validUntil)}</dd><dt>Type</dt><dd data-field="vehicle-type">${esc(v.vehicleType)}</dd><dt>Owner</dt><dd>${esc(v.owner)}</dd><dt>Owner ID</dt><dd>${esc(v.ownerId)}</dd><dt>Registered</dt><dd>${esc(v.registered)}</dd></dl>`:'<p data-fixture="not-found">No vehicle found</p>';
+   return html(`${nav}<main data-fixture="signed-in"><h1>Vehicle ${esc(plate)}</h1>${body}</main>`);
   }
   if(url.pathname==='/records'){
    if(!signedIn)return toLogin();

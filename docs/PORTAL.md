@@ -48,7 +48,7 @@ enum; every field required, `nullable` for "may be empty", unknown fields reject
 
 The lookups today are `fixture.record` and `fixture.vehicle`, which exist for tests. **No APAD lookup
 types are defined**: their inputs, outputs and selectors will come from the real portal, studied with an
-authorised test account.
+authorised test account using the discovery kit (docs/DISCOVERY.md).
 
 ### Vehicle data by plate number
 A lookup that finds a vehicle by its plate takes exactly one input field, `plate`: uppercase letters
