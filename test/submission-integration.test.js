@@ -4,6 +4,7 @@ import {spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
 import pg from 'pg';
+import {resetSignInLimits} from './fixtures/limits.js';
 import {chromium} from 'playwright';
 import {startFakePortal} from './fixtures/fake-portal.js';
 import {loadAdapter} from '../src/portal/adapters.js';
@@ -11,7 +12,7 @@ import {openSignIn,captureSession} from '../scripts/reauth.js';
 import {claim,expireLeases} from '../src/jobs.js';
 
 test('draft, approval, submission, uncertain outcomes and reconciliation against PostgreSQL and a fake portal',{skip:!process.env.TEST_DATABASE_URL,timeout:120000},async t=>{
- const db=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL});t.after(()=>db.end());
+ const db=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL});t.after(()=>db.end());await resetSignInLimits(db);
  const portal=await startFakePortal();t.after(()=>portal.close());
  const secret=randomBytes(32).toString('hex'),port=31987,base='http://127.0.0.1:'+port;
  const env={...process.env,DATABASE_URL:process.env.TEST_DATABASE_URL,ADMIN_TOKEN:secret,VAULT_KEY:randomBytes(32).toString('base64'),PORT:String(port),PORTAL_ADAPTER:'fixture',FIXTURE_PORTAL_URL:portal.url,MFA_REQUIRED:'false',SUBMISSIONS_ENABLED:'true'};
@@ -67,7 +68,8 @@ test('draft, approval, submission, uncertain outcomes and reconciliation against
  assert.equal((await approve(b.id,b.payloadHash,{key:secret,status:403})).error,'named_user_required');
  await approve(b.id,b.payloadHash,{key:viewer,status:403});
  assert.equal((await approve(b.id,'f'.repeat(64),{status:409})).error,'hash_mismatch');
- const view=await req(`/admin/submissions/${b.id}?tenantId=${tenantId}`,{key:viewer});assert.deepEqual(view.payload,payload);
+ const view=await req(`/admin/submissions/${b.id}?tenantId=${tenantId}`,{key:operator});assert.deepEqual(view.payload,payload);
+ const vview=await req(`/admin/submissions/${b.id}?tenantId=${tenantId}`,{key:viewer});assert.equal(vview.payload,undefined);assert.equal(vview.payloadHidden,true);assert.equal(vview.payloadHash,b.payloadHash);
  await approve(b.id,b.payloadHash);
  // Waits on the database (polling the API would hit the client rate limit), then reads the result as the client.
  const wait=async(id,done=['submitted','rejected','not_submitted','declined','cancelled'])=>{for(let i=0;i<300;i++){const q=await db.query('SELECT status FROM submissions WHERE id=$1',[id]);if(done.includes(q.rows[0]?.status))return req(`/v1/submissions/${id}`,{key:client.key});await sleep(100);}throw Error('submission did not settle');};

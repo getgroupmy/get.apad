@@ -16,6 +16,8 @@ services:
   api:
     build: .
     environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
       DATABASE_URL: ${DATABASE_URL:?required}
       ADMIN_TOKEN: ${ADMIN_TOKEN:?required}
       VAULT_KEY: ${VAULT_KEY:?required}
@@ -27,6 +29,7 @@ services:
       PUBLIC_URL: ${PUBLIC_URL:-}
       TRUST_PROXY: ${TRUST_PROXY:-false}
       METRICS_TOKEN: ${METRICS_TOKEN:-}
+      WEBHOOK_RETENTION_DAYS: ${WEBHOOK_RETENTION_DAYS:-30}
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:
@@ -40,6 +43,8 @@ services:
       context: .
       dockerfile: Dockerfile.worker
     environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
       DATABASE_URL: ${DATABASE_URL:?required}
       VAULT_KEY: ${VAULT_KEY:?required}
       PORTAL_ADAPTER: ${PORTAL_ADAPTER:-disabled}
@@ -52,7 +57,7 @@ services:
       api:
         condition: service_started
   # HTTPS in front of the API: `DOMAIN=gateway.example.org docker compose --profile tls up -d`,
-  # with TRUST_PROXY set to the proxy's network (or true when the API port is not published elsewhere).
+  # with TRUST_PROXY=1 (the API port is bound to 127.0.0.1, so only the proxy reaches it).
   proxy:
     profiles: ["tls"]
     image: caddy:2

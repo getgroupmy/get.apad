@@ -7,14 +7,14 @@ The gateway is still a development foundation (see the README). This guide cover
 Run the API behind a TLS proxy. Compose includes one: Caddy, which gets and renews a certificate automatically.
 
 ```
-DOMAIN=gateway.example.org PUBLIC_URL=https://gateway.example.org TRUST_PROXY=true \
+DOMAIN=gateway.example.org PUBLIC_URL=https://gateway.example.org TRUST_PROXY=1 \
   docker compose --profile tls up -d
 ```
 
 - `DOMAIN` must resolve to the host, with ports 80 and 443 open.
 - The API port stays bound to 127.0.0.1; only the proxy is public.
 - `PUBLIC_URL` starting with `https://` makes the API send `Strict-Transport-Security`.
-- `TRUST_PROXY` makes the API take the client address from `X-Forwarded-For`, which the per-IP throttles (sign-in, unknown API keys) depend on. Set it only when every request comes through the proxy: `true`, a hop count, or the proxy's addresses. If clients could reach the API directly, they could fake their address.
+- `TRUST_PROXY` makes the API take the client address from `X-Forwarded-For`, which the per-address limits (sign-in, API) depend on. Use `1` (one proxy hop) with the compose proxy, whose API port is bound to 127.0.0.1 so nothing else can reach it, or the proxy's address or network. `true` is refused in production: it would let anyone who reaches the API port directly choose their own address.
 - The proxy answers 404 for `/metrics`; scrape it from inside the network.
 - Database: on a separate host use TLS to PostgreSQL as well, for example `DATABASE_URL=postgres://…/getapad?sslmode=verify-full` with the server's CA available to Node (`NODE_EXTRA_CA_CERTS`).
 
@@ -48,7 +48,7 @@ Also keep the audit head from `GET /admin/audit/verify` outside the system now a
 DATABASE_URL=… scripts/backup.sh /secure/backups
 ```
 
-This writes `getapad-<time>.dump` (pg_dump custom format), its `.sha256`, and `.audit-head` (the newest audit hash). Files are created readable by the owner only.
+This writes `getapad-<time>.dump` (pg_dump custom format), `.audit-head` (the newest audit hash) and `.sha256`, which covers both. Files are created readable by the owner only. The database password is passed to the PostgreSQL tools in `PGPASSWORD`, not on the command line. Use pg_dump of the same major version as the server.
 
 The dump contains credentials, portal sessions, payloads and webhook secrets **encrypted with VAULT_KEY**. The key is not in the backup. Store the key separately (a secrets manager), and keep every key a backup may need for as long as you keep that backup. A backup without its key cannot be read; a backup stored with its key is as sensitive as the live system.
 

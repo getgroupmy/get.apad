@@ -14,6 +14,8 @@ import {filterState} from './portal/origins.js';
 import {sessionContext,jobContext,submissionContext,receiptContext} from './portal/session.js';
 import {validate,payloadHash} from './portal/schema.js';
 import {isolatedContext} from './portal/guard.js';
+import {enforceConfig} from './config.js';
+import {createLogger,errorInfo} from './log.js';
 
 const JOB_TIMEOUT_MS=Number(process.env.WORKER_JOB_TIMEOUT_MS||60000);
 
@@ -94,9 +96,13 @@ async function loadSession(db,adapter,job){
  return s.rowCount?filterState(JSON.parse(unseal(s.rows[0].state_ciphertext,sessionContext(job.tenant_id,job.account_id))),adapter.origins):null;
 }
 const markNeedsReauth=(db,job)=>db.query("UPDATE browser_sessions SET status='needs_reauth',checked_at=now() WHERE tenant_id=$1 AND account_id=$2",[job.tenant_id,job.account_id]);
-async function saveSession(db,adapter,job,context){
+// Writes below happen only while this worker still holds the job's lease: a worker that stalled past
+// its lease (the job may already be marked uncertain and reconciled) must not change anything.
+const HOLDS_LEASE="EXISTS (SELECT 1 FROM jobs WHERE id=$J AND worker=$W AND status='running' AND lease_until>now())";
+const holds=(sql,n)=>sql.replace('$J','$'+n).replace('$W','$'+(n+1));
+async function saveSession(db,adapter,job,context,worker){
  const fresh=filterState(await context.storageState(),adapter.origins);
- await db.query("UPDATE browser_sessions SET state_ciphertext=$3,status='valid',checked_at=now() WHERE tenant_id=$1 AND account_id=$2",[job.tenant_id,job.account_id,seal(JSON.stringify(fresh),sessionContext(job.tenant_id,job.account_id))]);
+ await db.query(holds("UPDATE browser_sessions SET state_ciphertext=$3,status='valid',checked_at=now() WHERE tenant_id=$1 AND account_id=$2 AND "+HOLDS_LEASE,4),[job.tenant_id,job.account_id,seal(JSON.stringify(fresh),sessionContext(job.tenant_id,job.account_id)),job.id,worker]);
 }
 const REASON=/^[a-z_]{1,40}$/;
 
@@ -106,7 +112,7 @@ const REASON=/^[a-z_]{1,40}$/;
 async function runSubmissionJob({db,browser,adapter,worker},job){
  const lease=setInterval(()=>renew(db,job.id,worker).catch(()=>{}),30000);
  const ids={tenantId:job.tenant_id,accountId:job.account_id,submissionId:job.submission_id};
- const setSub=(status,fields={},from)=>db.query(`UPDATE submissions SET status=$3,error=$4,receipt_ciphertext=COALESCE($5,receipt_ciphertext),updated_at=now() WHERE tenant_id=$1 AND id=$2 AND status=$6 RETURNING id`,[job.tenant_id,job.submission_id,status,fields.error??null,fields.receipt??null,from]);
+ const setSub=(status,fields={},from)=>db.query(holds(`UPDATE submissions SET status=$3,error=$4,receipt_ciphertext=COALESCE($5,receipt_ciphertext),updated_at=now() WHERE tenant_id=$1 AND id=$2 AND status=$6 AND ${HOLDS_LEASE} RETURNING id`,7),[job.tenant_id,job.submission_id,status,fields.error??null,fields.receipt??null,from,job.id,worker]);
  let guard,sent=false;
  try{
   const sub=(await db.query('SELECT * FROM submissions WHERE tenant_id=$1 AND id=$2',[job.tenant_id,job.submission_id])).rows[0];
@@ -134,11 +140,11 @@ async function runSubmissionJob({db,browser,adapter,worker},job){
    const result={blockedOrigins:guard.blocked};
    if(guard.navigationBlocked()||guard.redirectBlocked){return failUncertain(db,job,worker,ids,'navigation_blocked',result);}
    if(out?.signedIn===false){await setSub('not_submitted',{error:'not_signed_in'},'submitting');await markNeedsReauth(db,job);return finish(db,job.id,worker,{status:'needs_reauth',error:'not_signed_in',result});}
-   if(out?.outcome==='rejected'){const reason=REASON.test(out.reason||'')?out.reason:'rejected';await setSub('rejected',{error:reason},'submitting');await saveSession(db,adapter,job,guard.context);return fail(db,job,worker,'rejected: '+reason,result);}
+   if(out?.outcome==='rejected'){const reason=REASON.test(out.reason||'')?out.reason:'rejected';await setSub('rejected',{error:reason},'submitting');await saveSession(db,adapter,job,guard.context,worker);return fail(db,job,worker,'rejected: '+reason,result);}
    const receipt=out?.outcome==='accepted'?validate(def.receipt,out.receipt):{ok:false};
    if(!receipt.ok){return failUncertain(db,job,worker,ids,'unreadable_response',result);}
    await setSub('submitted',{receipt:seal(JSON.stringify(receipt.value),receiptContext(job.tenant_id,sub.id))},'submitting');
-   await saveSession(db,adapter,job,guard.context);
+   await saveSession(db,adapter,job,guard.context,worker);
    return finish(db,job.id,worker,{status:'succeeded',result});
   }
   // reconcile: read-only. Only an uncertain submission is reconciled.
@@ -161,7 +167,7 @@ async function runSubmissionJob({db,browser,adapter,worker},job){
    // Not on the portal: nothing was recorded. It is NOT resent; a person may approve it again.
    await setSub('not_submitted',{error:'not_found_on_portal'},'uncertain');
   }else return fail(db,job,worker,'unreadable_response');
-  await saveSession(db,adapter,job,guard.context);
+  await saveSession(db,adapter,job,guard.context,worker);
   return finish(db,job.id,worker,{status:'succeeded',result:{found:out.found}});
  }catch(e){
   // After the point of no return an unexpected error is an unknown outcome.
@@ -186,24 +192,29 @@ async function failUncertain(db,job,worker,ids,error,result=null){
 const heartbeat=(db,worker,adapter,running)=>db.query('INSERT INTO worker_heartbeats(worker,adapter,running) VALUES($1,$2,$3) ON CONFLICT(worker) DO UPDATE SET adapter=EXCLUDED.adapter,running=EXCLUDED.running,seen_at=now()',[worker,adapter,running]);
 
 async function main(){
+ const log=createLogger('worker');
+ for(const w of enforceConfig(process.env,{role:'worker'}))log.warn({check:'config'},w);
  const adapter=loadAdapter();
- if(!adapter){console.log('Portal adapter disabled (PORTAL_ADAPTER=disabled); the worker has nothing to do.');return;}
+ if(!adapter){log.info('Portal adapter disabled (PORTAL_ADAPTER=disabled); the worker has nothing to do.');return;}
  const db=new pg.Pool({connectionString:process.env.DATABASE_URL});
  const worker=process.env.WORKER_ID||'worker-'+randomBytes(4).toString('hex');
  const concurrency=Math.max(1,Number(process.env.WORKER_CONCURRENCY||1)),poll=Number(process.env.WORKER_POLL_MS||1000);
  const browser=await chromium.launch({headless:true});
  let stopping=false,lastPurge=0,lastBeat=0;const running=new Set();
  for(const sig of ['SIGINT','SIGTERM'])process.on(sig,()=>{stopping=true;});
- console.log(`Worker ${worker} started: adapter=${adapter.name}, concurrency=${concurrency}`);
+ log.info({worker,adapter:adapter.name,concurrency},'worker started');
+ // One line per job: identifiers, kind, outcome and duration. Never inputs, results, payloads or session state.
+ const logged=job=>{const t=Date.now();return runJob({db,browser,adapter,worker},job).then(async()=>{const row=(await db.query('SELECT status,error FROM jobs WHERE id=$1',[job.id]).catch(()=>({rows:[]}))).rows[0];log.info({jobId:job.id,tenantId:job.tenant_id,accountId:job.account_id,kind:job.kind,status:row?.status,error:row?.error||undefined,ms:Date.now()-t},'job finished');},e=>log.error({jobId:job.id,kind:job.kind,err:errorInfo(e)},'job crashed'));};
  while(!stopping){
   await expireLeases(db);
   if(Date.now()-lastPurge>60000){lastPurge=Date.now();await purgeResults(db);}
   if(Date.now()-lastBeat>10000){lastBeat=Date.now();await heartbeat(db,worker,adapter.name,running.size).catch(()=>{});}
-  if(running.size<concurrency){const job=await claim(db,worker);if(job){const p=runJob({db,browser,adapter,worker},job).finally(()=>running.delete(p));running.add(p);continue;}}
+  if(running.size<concurrency){const job=await claim(db,worker);if(job){const p=logged(job).finally(()=>running.delete(p));running.add(p);continue;}}
   await sleep(poll);
  }
+ log.info({worker,running:running.size},'worker stopping');
  await Promise.allSettled(running);await browser.close();
  await db.query('DELETE FROM worker_heartbeats WHERE worker=$1',[worker]).catch(()=>{});await db.end();
 }
 
-if(import.meta.url===`file://${process.argv[1]}`)main().catch(e=>{console.error(e.message);process.exit(1);});
+if(import.meta.url===`file://${process.argv[1]}`)main().catch(e=>{const l=createLogger('worker');if(String(e?.message).startsWith('Configuration not safe'))l.fatal(e.message);else l.fatal({err:errorInfo(e)},'worker failed');process.exit(1);});

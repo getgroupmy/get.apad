@@ -19,7 +19,8 @@ worker refuses submit jobs.
 3. **Approve** (console, named operator or owner): the person sees the decrypted payload and its hash.
    - `POST /admin/submissions/:id/approve {tenantId, payloadHash}` sends the hash that was on screen,
      so an approval only ever applies to what was reviewed.
-   - The bootstrap token cannot approve (`named_user_required`). Viewers cannot approve.
+   - The bootstrap token cannot approve (`named_user_required`). Viewers cannot approve. Viewers see the hash and
+     status but not the decrypted payload; only operators and owners, who could approve it, see it.
    - The client's `submit` scope, the account's consent and the portal session are checked again.
    - A person can also **decline**.
 4. **Send** (worker):

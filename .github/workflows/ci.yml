@@ -29,14 +29,14 @@ jobs:
       - run: npm install
       # Chromium for the worker and re-authentication tests (against a local fake portal only).
       - run: npx playwright install --with-deps chromium
-      - run: node --check src/server.js && node --check src/worker.js && node --check scripts/reauth.js && node --check scripts/rotate-vault-key.js && node --check scripts/verify.js && bash -n scripts/backup.sh && bash -n scripts/restore.sh && node --check src/static/admin.js
+      - run: node --check src/server.js && node --check src/worker.js && node --check scripts/reauth.js && node --check scripts/rotate-vault-key.js && node --check scripts/verify.js && node --check scripts/preflight.js && bash -n scripts/pg-env.sh && bash -n scripts/backup.sh && bash -n scripts/restore.sh && node --check src/static/admin.js
       # pg_dump, pg_restore and psql from the same postgres:16 image as the service, so the backup and
       # restore test uses client tools matching the server (newer pg_dump output may not load into 16).
       - name: PostgreSQL 16 client tools
         run: |
           mkdir -p "$HOME/pg16"
           for t in pg_dump pg_restore psql; do
-            printf '#!/bin/sh\nexec docker run --rm -i --network host -u "%s" -v /tmp:/tmp -w "$PWD" postgres:16 %s "$@"\n' "$(id -u):$(id -g)" "$t" > "$HOME/pg16/$t"
+            printf '#!/bin/sh\nexec docker run --rm -i --network host -e PGPASSWORD -u "%s" -v /tmp:/tmp -w "$PWD" postgres:16 %s "$@"\n' "$(id -u):$(id -g)" "$t" > "$HOME/pg16/$t"
             chmod +x "$HOME/pg16/$t"
           done
           echo "$HOME/pg16" >> "$GITHUB_PATH"

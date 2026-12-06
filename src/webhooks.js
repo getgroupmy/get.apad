@@ -24,14 +24,18 @@ const insecureLoopback=()=>process.env.WEBHOOK_ALLOW_INSECURE_LOOPBACK==='true';
 
 const blocked=new net.BlockList();
 for(const [a,p] of [['0.0.0.0',8],['10.0.0.0',8],['100.64.0.0',10],['127.0.0.0',8],['169.254.0.0',16],['172.16.0.0',12],['192.0.0.0',24],['192.0.2.0',24],['192.168.0.0',16],['198.18.0.0',15],['198.51.100.0',24],['203.0.113.0',24],['224.0.0.0',4],['240.0.0.0',4]])blocked.addSubnet(a,p,'ipv4');
-for(const [a,p] of [['::',128],['::1',128],['100::',64],['2001:db8::',32],['fc00::',7],['fe80::',10],['ff00::',8]])blocked.addSubnet(a,p,'ipv6');
+for(const [a,p] of [['2001::',32],['2001:db8::',32],['2001:10::',28],['2001:20::',28],['2002::',16],['3fff::',20]])blocked.addSubnet(a,p,'ipv6');
+const globalUnicast=new net.BlockList();globalUnicast.addSubnet('2000::',3,'ipv6');
 const isLoopback=ip=>ip==='127.0.0.1'||ip==='::1';
 // IPv4-mapped IPv6 (::ffff:a.b.c.d or ::ffff:xxxx:xxxx) is checked as the IPv4 address it maps to.
 function mappedV4(ip){const m=/^::ffff:(.+)$/i.exec(ip);if(!m)return null;if(net.isIPv4(m[1]))return m[1];const h=/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(m[1]);if(!h)return null;const a=parseInt(h[1],16),b=parseInt(h[2],16);return [a>>8,a&255,b>>8,b&255].join('.');}
 export function addressAllowed(ip){
  const family=net.isIP(ip);if(!family)return false;
  const v4=family===6?mappedV4(ip):null;if(v4)return addressAllowed(v4);
- if(family===6&&/^64:ff9b::/i.test(ip))return false; // NAT64 can reach private IPv4
+ // IPv6: global unicast (2000::/3) only, which excludes loopback, unique-local, link- and site-local,
+ // multicast, IPv4-compatible and NAT64 (64:ff9b::/96 and 64:ff9b:1::/48); the tunnel prefixes inside
+ // 2000::/3 (Teredo, 6to4) and documentation are blocked below.
+ if(family===6&&!globalUnicast.check(ip,'ipv6'))return false;
  if(insecureLoopback()&&isLoopback(ip))return true;
  return !blocked.check(ip,family===4?'ipv4':'ipv6');
 }
@@ -79,9 +83,13 @@ export function post(url,body,headers){
   const host=u.hostname.replace(/^\[|\]$/g,'');
   if(net.isIP(host)&&!addressAllowed(host))return resolve({error:'address_not_allowed'});
   const lib=u.protocol==='https:'?https:http;
-  const req=lib.request(u,{method:'POST',headers:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(body),'User-Agent':'get-apad-webhooks/1',...headers},lookup:safeLookup,timeout:TIMEOUT_MS,agent:false},res=>{res.resume();res.on('end',()=>resolve({status:res.statusCode}));res.on('error',()=>resolve({status:res.statusCode}));});
-  req.on('timeout',()=>req.destroy(Object.assign(Error('timeout'),{code:'TIMEOUT'})));
-  req.on('error',e=>resolve({error:e.code==='ADDRESS_NOT_ALLOWED'?'address_not_allowed':e.code==='TIMEOUT'?'timeout':'connection_failed'}));
+  // One hard deadline for the whole exchange (a receiver that trickles bytes cannot hold a dispatcher).
+  // The status line is all we need: the response body is never read, the socket is closed at once.
+  let done=false;const settle=v=>{if(done)return;done=true;clearTimeout(deadline);resolve(v);};
+  const req=lib.request(u,{method:'POST',headers:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(body),'User-Agent':'get-apad-webhooks/1',...headers},lookup:safeLookup,timeout:TIMEOUT_MS,agent:false},res=>{settle({status:res.statusCode});res.destroy();req.destroy();});
+  const deadline=setTimeout(()=>{settle({error:'timeout'});req.destroy();},Number(process.env.WEBHOOK_TIMEOUT_MS||TIMEOUT_MS));
+  req.on('timeout',()=>{settle({error:'timeout'});req.destroy();});
+  req.on('error',e=>settle({error:e.code==='ADDRESS_NOT_ALLOWED'?'address_not_allowed':'connection_failed'}));
   req.end(body);
  });
 }
@@ -106,7 +114,8 @@ export async function dispatchOnce(db,{limit=20}={}){
   if(rows.length)await c.query(`UPDATE webhook_deliveries SET next_attempt_at=now()+interval '60 seconds' WHERE id=ANY($1)`,[rows.map(r=>r.id)]);
   await c.query('COMMIT');
  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
- await Promise.all(rows.map(d=>deliver(db,d)));
+ // allSettled: one failing delivery (or a database error recording it) never holds up the others.
+ await Promise.allSettled(rows.map(d=>deliver(db,d)));
  return rows.length;
 }
 
