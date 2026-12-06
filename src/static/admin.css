@@ -129,7 +129,11 @@ td.empty { text-align:center; padding:18px 10px; }
 /* Needs attention list. */
 .attention { list-style:none; margin:0; padding:0; }
 .attention li { display:flex; gap:12px; align-items:center; justify-content:space-between; padding:10px 12px; border:1px solid var(--line); border-left:4px solid var(--mute); border-radius:8px; margin-bottom:8px; }
-.attention li.review { border-left-color:var(--warn); } .attention li.created { border-left-color:var(--info); } .attention li.ok { border-left-color:var(--ok); }
+.attention li.review { border-left-color:var(--warn); color:var(--ink); } .attention li.created { border-left-color:var(--info); color:var(--ink); } .attention li.ok { border-left-color:var(--ok); }
+.attention li.fail { border-left-color:var(--bad); color:var(--ink); }
+.attention .msg { display:flex; flex-direction:column; gap:2px; flex:1; } .attention .acts { flex-wrap:nowrap; }
+.cardhead { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; } .cardhead h2 { margin:0; }
+#alerthistory { margin-top:8px; } #alerthistory summary { cursor:pointer; color:var(--mute); margin-bottom:8px; }
 @media (max-width:760px) {
   .card tbody th { display:block; padding:8px 0 4px; border-bottom:1px solid var(--line); }
   .matrix th, .matrix td { white-space:normal; }
