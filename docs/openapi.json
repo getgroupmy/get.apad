@@ -28,6 +28,9 @@
   },
   {
    "name": "Usage"
+  },
+  {
+   "name": "Batches"
   }
  ],
  "paths": {
@@ -958,6 +961,648 @@
      }
     }
    }
+  },
+  "/v1/accounts/{accountId}/batches": {
+   "post": {
+    "operationId": "createBatch",
+    "summary": "Start a bulk lookup",
+    "description": "Up to 500 inputs for one lookup type on one account. Each input is validated now; nothing is queued here. The gateway queues the items a few at a time (batch items never take more than 3 of the account's 5 queue places, so single lookups still get through) and checks the grant, the account, the portal session and the quotas again for every item. Each queued item counts as one lookup. If something stops further items (a quota runs out, access is withdrawn, the session needs a new sign-in), the rest are `skipped` and the batch ends as `stopped`. Poll GET /v1/batches/{batchId} or wait for the `batch.finished` webhook. Items do not send `lookup.finished`.",
+    "tags": [
+     "Batches"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "type",
+         "items"
+        ],
+        "properties": {
+         "type": {
+          "type": "string",
+          "description": "Lookup type from GET /v1/lookups."
+         },
+         "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 500,
+          "items": {
+           "type": "object"
+          },
+          "description": "Inputs, each matching the lookup's input schema. Results keep this order (`index`)."
+         },
+         "idempotencyKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{8,100}$",
+          "description": "Optional. The same key and request return the existing batch (200) instead of starting another; the same key with a different request is refused (`idempotency_conflict`)."
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "202": {
+      "description": "Started",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Batch"
+        }
+       }
+      }
+     },
+     "200": {
+      "description": "An existing batch with the same idempotency key and request.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Batch"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "`invalid_request`, `unknown_lookup`, `invalid_items` (none, or more than `max`), `invalid_idempotency_key`, or `invalid_input` with `index` (the first failing item) and `fields`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "`forbidden`: no lookup permission on this account.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "`not_active`, `no_session` or `needs_reauth`: a person must act before lookups can run. `idempotency_conflict`: the key was used for a different request.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "`portal_adapter_not_enabled`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "`rate_limited`: retry after Retry-After. `quota_exceeded`: the batch is larger than what is left this month under the tightest lookup quota (`scope`, `limit`, `resetsAt`); nothing was stored. `too_many_batches`: the client already has `max` (5) batches running.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "accountId",
+      "in": "path",
+      "required": true,
+      "description": "APAD account",
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ]
+   }
+  },
+  "/v1/batches": {
+   "get": {
+    "operationId": "listBatches",
+    "summary": "Recent batches",
+    "description": "This client's 50 most recent batches on accounts it may still look up, newest first.",
+    "tags": [
+     "Batches"
+    ],
+    "parameters": [
+     {
+      "name": "status",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "running",
+        "finished",
+        "cancelled",
+        "stopped"
+       ]
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/Batch"
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "`invalid_request`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/batches/{batchId}": {
+   "get": {
+    "operationId": "getBatch",
+    "summary": "Batch progress",
+    "description": "Status and item counts. Released only while the client still holds lookup access to the account.",
+    "tags": [
+     "Batches"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Batch"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "`invalid_request`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "`forbidden`: lookup access to the batch's account was withdrawn.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "`not_found`: no such batch for this client.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "batchId",
+      "in": "path",
+      "required": true,
+      "description": "Batch id from POST …/batches",
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ]
+   }
+  },
+  "/v1/batches/{batchId}/items": {
+   "get": {
+    "operationId": "getBatchItems",
+    "summary": "Batch items and results",
+    "description": "One page of items in the order sent, with each item's input and result while the gateway still keeps them (the same retention as single lookups; afterwards `resultExpired` is true).",
+    "tags": [
+     "Batches"
+    ],
+    "parameters": [
+     {
+      "name": "batchId",
+      "in": "path",
+      "required": true,
+      "description": "Batch id from POST …/batches",
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 0
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 500,
+       "default": 100
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "batchId",
+          "total",
+          "offset",
+          "items"
+         ],
+         "properties": {
+          "batchId": {
+           "type": "string",
+           "format": "uuid"
+          },
+          "total": {
+           "type": "integer"
+          },
+          "offset": {
+           "type": "integer"
+          },
+          "items": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/BatchItem"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "`invalid_request`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "`forbidden`: lookup access to the batch's account was withdrawn.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "`not_found`: no such batch for this client.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/batches/{batchId}/results.csv": {
+   "get": {
+    "operationId": "getBatchResultsCsv",
+    "summary": "Batch results as CSV",
+    "description": "One line per item: `index`, `status`, `error`, the input fields (`input.<name>`) and the result fields, with names as the lookup defines them. A value starting with = + - @ is prefixed with an apostrophe so spreadsheets show it as text. Inputs and results are empty once the gateway no longer keeps them (`error` is then `result_expired`).",
+    "tags": [
+     "Batches"
+    ],
+    "responses": {
+     "200": {
+      "description": "CSV",
+      "content": {
+       "text/csv": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "`invalid_request`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "`forbidden`: lookup access to the batch's account was withdrawn.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "`not_found`: no such batch for this client.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "batchId",
+      "in": "path",
+      "required": true,
+      "description": "Batch id from POST …/batches",
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ]
+   }
+  },
+  "/v1/batches/{batchId}/cancel": {
+   "post": {
+    "operationId": "cancelBatch",
+    "summary": "Cancel a batch",
+    "description": "Items not yet started are cancelled; an item already running finishes. Cancelled items are not counted.",
+    "tags": [
+     "Batches"
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Batch"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "`invalid_request`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "`invalid_state` with the current `status`: the batch has already ended.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "`forbidden`: lookup access to the batch's account was withdrawn.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "`not_found`: no such batch for this client.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    },
+    "parameters": [
+     {
+      "name": "batchId",
+      "in": "path",
+      "required": true,
+      "description": "Batch id from POST …/batches",
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ]
+   }
   }
  },
  "components": {
@@ -1019,6 +1664,14 @@
       "type": "string",
       "format": "date-time",
       "description": "With quota_exceeded: when the month ends and counts start again."
+     },
+     "index": {
+      "type": "integer",
+      "description": "With invalid_input on a batch: the first item that failed."
+     },
+     "max": {
+      "type": "integer",
+      "description": "With invalid_items and too_many_batches: the limit."
      }
     }
    },
@@ -1349,6 +2002,163 @@
       }
      }
     }
+   },
+   "Batch": {
+    "type": "object",
+    "required": [
+     "id",
+     "accountId",
+     "type",
+     "status",
+     "total",
+     "counts",
+     "createdAt"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "accountId": {
+      "type": "string",
+      "format": "uuid"
+     },
+     "type": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "running",
+       "finished",
+       "cancelled",
+       "stopped"
+      ],
+      "description": "`running` until every item has ended. `stopped`: the gateway stopped queueing items (see `stopReason`); items already queued still ran."
+     },
+     "stopReason": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "enum": [
+       "quota_exceeded",
+       "forbidden",
+       "account_not_active",
+       "needs_reauth",
+       "no_session",
+       "unknown_lookup",
+       "portal_error",
+       null
+      ]
+     },
+     "total": {
+      "type": "integer"
+     },
+     "counts": {
+      "type": "object",
+      "description": "Items by status. Final once the batch has ended.",
+      "properties": {
+       "pending": {
+        "type": "integer"
+       },
+       "queued": {
+        "type": "integer"
+       },
+       "running": {
+        "type": "integer"
+       },
+       "succeeded": {
+        "type": "integer"
+       },
+       "failed": {
+        "type": "integer"
+       },
+       "needs_reauth": {
+        "type": "integer"
+       },
+       "cancelled": {
+        "type": "integer"
+       },
+       "skipped": {
+        "type": "integer"
+       }
+      }
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "finishedAt": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time"
+     }
+    }
+   },
+   "BatchItem": {
+    "type": "object",
+    "required": [
+     "index",
+     "status"
+    ],
+    "properties": {
+     "index": {
+      "type": "integer",
+      "description": "Position in the items sent."
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "pending",
+       "queued",
+       "running",
+       "succeeded",
+       "failed",
+       "needs_reauth",
+       "cancelled",
+       "skipped"
+      ],
+      "description": "`pending`: not queued yet. `skipped`: never queued because the batch stopped (`error` says why). Otherwise the item's lookup job status."
+     },
+     "error": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "jobId": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "uuid"
+     },
+     "finishedAt": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time"
+     },
+     "input": {
+      "type": [
+       "object",
+       "null"
+      ]
+     },
+     "result": {
+      "type": [
+       "object",
+       "null"
+      ]
+     },
+     "resultExpired": {
+      "type": "boolean"
+     }
+    }
    }
   }
  },
@@ -1437,7 +2247,7 @@
   "lookupFinished": {
    "post": {
     "summary": "lookup.finished",
-    "description": "Sent when one of the client's lookup jobs ends. Fetch the result with GET /v1/jobs/{jobId}.",
+    "description": "Sent when one of the client's lookup jobs ends. Fetch the result with GET /v1/jobs/{jobId}. Not sent for items of a batch: those send one `batch.finished`.",
     "parameters": [
      {
       "name": "X-GetApad-Event",
@@ -1503,6 +2313,115 @@
      "200": {
       "description": "Received"
      }
+    }
+   }
+  },
+  "batchFinished": {
+   "summary": "batch.finished",
+   "description": "Sent once when one of the client's batches ends (finished, cancelled or stopped), with its final counts. Fetch the results with GET /v1/batches/{batchId}/items or …/results.csv.",
+   "parameters": [
+    {
+     "name": "X-GetApad-Event",
+     "in": "header",
+     "schema": {
+      "const": "batch.finished"
+     }
+    },
+    {
+     "name": "X-GetApad-Delivery",
+     "in": "header",
+     "schema": {
+      "type": "string",
+      "format": "uuid"
+     }
+    },
+    {
+     "name": "X-GetApad-Signature",
+     "in": "header",
+     "schema": {
+      "type": "string"
+     }
+    }
+   ],
+   "requestBody": {
+    "content": {
+     "application/json": {
+      "schema": {
+       "type": "object",
+       "properties": {
+        "id": {
+         "type": "string"
+        },
+        "event": {
+         "const": "batch.finished"
+        },
+        "createdAt": {
+         "type": "string"
+        },
+        "data": {
+         "type": "object",
+         "properties": {
+          "batchId": {
+           "type": "string"
+          },
+          "accountId": {
+           "type": "string"
+          },
+          "type": {
+           "type": "string"
+          },
+          "status": {
+           "type": "string"
+          },
+          "stopReason": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "total": {
+           "type": "integer"
+          },
+          "counts": {
+           "type": "object",
+           "description": "Items by status. Final once the batch has ended.",
+           "properties": {
+            "pending": {
+             "type": "integer"
+            },
+            "queued": {
+             "type": "integer"
+            },
+            "running": {
+             "type": "integer"
+            },
+            "succeeded": {
+             "type": "integer"
+            },
+            "failed": {
+             "type": "integer"
+            },
+            "needs_reauth": {
+             "type": "integer"
+            },
+            "cancelled": {
+             "type": "integer"
+            },
+            "skipped": {
+             "type": "integer"
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "responses": {
+    "200": {
+     "description": "Received"
     }
    }
   }

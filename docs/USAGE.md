@@ -5,7 +5,10 @@ monthly quotas, and can see and export the counts.
 
 ## What counts
 - **Lookups** count when the gateway accepts the request and queues the job, whatever the job's outcome
-  (a lookup that ends `needs_reauth` still used the account's turn at the portal).
+  (a lookup that ends `needs_reauth` still used the account's turn at the portal). Each item of a bulk
+  lookup counts as one lookup when the worker queues it; items cancelled or skipped before that are not
+  counted. A bulk lookup larger than the headroom left is refused before anything is stored
+  (docs/BATCHES.md).
 - **Submissions** count when the client asks for a draft to be sent (`POST /v1/submissions/:id/request`).
   Drafts are free. A request still counts if a person later declines it, or the client cancels it.
   Reconciliation of an uncertain result is not counted again.

@@ -56,3 +56,18 @@ export async function clientUsage(db,{tenantId,appId,accountIds},tz=timezone()){
   :{used:count(kind,appId,ALL),remaining:headroom(kind,[[appId,ALL],[ALL,ALL]])}]));
  return {period,timezone:tz,resetsAt,...summary(null),accounts:accountIds.map(id=>({accountId:id,...summary(id)}))};
 }
+
+/**
+ * The tightest quota that applies to the next `kind` event, without counting anything:
+ * {kind, scope, limit, remaining, resetsAt}, or null when no quota applies. Used to refuse a bulk
+ * request that cannot fit before any of it is queued; each item is still counted with countUsage.
+ */
+export async function headroom(c,{tenantId,appId,accountId,kind},tz=timezone()){
+ const rows=(await c.query(`SELECT q.app_id,q.account_id,q.monthly_limit,coalesce(u.count,0) AS used FROM quotas q
+  LEFT JOIN usage_counts u ON u.tenant_id=q.tenant_id AND u.kind=q.kind AND u.app_id=q.app_id AND u.account_id=q.account_id AND u.period=${PERIOD}
+  WHERE q.tenant_id=$2 AND q.kind=$3 AND (q.app_id,q.account_id) IN (($4::uuid,$5::uuid),($4::uuid,$6::uuid),($6::uuid,$5::uuid),($6::uuid,$6::uuid))`,[tz,tenantId,kind,appId,accountId,ALL])).rows;
+ if(!rows.length)return null;
+ const {resetsAt}=await currentPeriod(c,tz);let best=null;
+ for(const [scope,a,b] of levels(appId,accountId)){const q=rows.find(x=>x.app_id===a&&x.account_id===b);if(!q)continue;const left=Math.max(0,q.monthly_limit-Number(q.used));if(!best||left<best.remaining)best={kind,scope,limit:q.monthly_limit,remaining:left,resetsAt};}
+ return best;
+}

@@ -39,6 +39,7 @@ async function main(){
   console.log(new Date().toISOString(),e.event,JSON.stringify(e.data));
   // Notices carry ids and statuses only; details come from the API, where access is checked again.
   if(apad&&e.event==='lookup.finished'&&e.data.status==='succeeded')console.log('  result:',JSON.stringify((await apad.getJob(e.data.jobId)).result));
+  if(apad&&e.event==='batch.finished')console.log('  results:\n'+await apad.getBatchResultsCsv(e.data.batchId));
   if(apad&&e.event==='submission.updated'&&e.data.status==='submitted')console.log('  receipt:',JSON.stringify((await apad.getSubmission(e.data.submissionId)).receipt));
  }});
  const port=Number(process.env.PORT||8080);server.listen(port,()=>console.log('Listening for GET.APAD webhooks on port',port));

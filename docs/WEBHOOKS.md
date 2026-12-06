@@ -5,7 +5,8 @@ Each API client can register one webhook URL. The gateway then sends a signed no
 | Event | When | `data` |
 |---|---|---|
 | `submission.updated` | One of the client's submissions is created or changes status | `submissionId`, `accountId`, `type`, `status`, `previousStatus`, `attempts` |
-| `lookup.finished` | One of the client's lookup jobs ends (`succeeded`, `failed`, `needs_reauth`, `cancelled`) | `jobId`, `accountId`, `type`, `status` |
+| `lookup.finished` | One of the client's lookup jobs ends (`succeeded`, `failed`, `needs_reauth`, `cancelled`). Not sent for items of a batch | `jobId`, `accountId`, `type`, `status` |
+| `batch.finished` | One of the client's bulk lookups ends (`finished`, `cancelled`, `stopped`; see docs/BATCHES.md) | `batchId`, `accountId`, `type`, `status`, `stopReason`, `total`, `counts` |
 | `webhook.test` | An administrator presses **Send test** | `appId` |
 
 Notices hold identifiers and statuses only. They never contain lookup input or results, submission payloads or receipts. To get details, the client calls the API (`GET /v1/jobs/:id`, `GET /v1/submissions/:id`), where its key and grants are checked again. A client that has lost access gets a notice but cannot read anything with it.
