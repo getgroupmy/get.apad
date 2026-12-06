@@ -62,6 +62,8 @@ DATABASE_URL=… VAULT_KEY=… [VAULT_PREVIOUS_KEYS=…] scripts/restore.sh /sec
 
 The script refuses a file whose checksum does not match, restores it in one transaction (replacing the gateway's tables), then runs `scripts/verify.js`. The check confirms every table exists, the audit chain is intact and still contains the head recorded at backup time, and a sample of every encrypted column opens with the configured keys. It exits non-zero if any of that fails, for example with the wrong VAULT_KEY. Run `npm run verify` on its own at any time.
 
+Use pg_dump and pg_restore of the same major version as the server. The restore script refuses a dump made by a newer pg_dump than the target server.
+
 Test a restore regularly, into a separate database.
 
 ## Key rotation

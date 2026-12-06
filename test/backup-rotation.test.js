@@ -62,7 +62,7 @@ test('vault key rotation, restore check, backup and restore',{skip,timeout:12000
 
  if(!pgTools()){t.diagnostic('pg_dump/pg_restore/psql not installed: backup round trip skipped');return;}
  const dump=run('pg_dump',['--version']).stdout.match(/(\d+)/)[1],server=(await admin.query('SHOW server_version_num')).rows[0].server_version_num.slice(0,2);
- if(Number(dump)<Number(server)){t.diagnostic(`pg_dump ${dump} is older than the server (${server}): backup round trip skipped`);return;}
+ if(Number(dump)!==Number(server)){t.diagnostic(`pg_dump ${dump} does not match the server (${server}): backup round trip skipped`);return;}
  const dir=mkdtempSync(join(tmpdir(),'getapad-backup-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
  const b=run('bash',['scripts/backup.sh',dir],{DATABASE_URL:A});assert.equal(b.status,0,b.stderr);
  const file=join(dir,readdirSync(dir).find(f=>f.endsWith('.dump')));

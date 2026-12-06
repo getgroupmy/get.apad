@@ -15,7 +15,7 @@ stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 file="$out/getapad-$stamp.dump"
 pg_dump --format=custom --no-owner --no-privileges --file="$file" "$DATABASE_URL"
 # The audit head lets the restore check prove no recent audit rows were lost.
-head="$(psql "$DATABASE_URL" -Atc "SELECT coalesce((SELECT hash FROM audit WHERE hash IS NOT NULL ORDER BY id DESC LIMIT 1),'')")"
+head="$(psql "$DATABASE_URL" -Atc "SELECT CASE WHEN to_regclass('audit') IS NULL THEN '' ELSE coalesce((xpath('/row/h/text()',query_to_xml('SELECT hash AS h FROM audit WHERE hash IS NOT NULL ORDER BY id DESC LIMIT 1',false,false,'')))[1]::text,'') END")"
 (cd "$out" && sha256sum "$(basename "$file")" > "$(basename "$file").sha256")
 printf '%s\n' "$head" > "$file.audit-head"
 echo "Backup written: $file"
