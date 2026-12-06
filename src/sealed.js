@@ -14,7 +14,9 @@ export const SEALED=[
  {table:'batch_items',column:'input_ciphertext',key:['batch_id','idx'],context:r=>batchItemContext(r.tenant_id,r.batch_id,r.idx),extra:['tenant_id']},
  {table:'apps',column:'webhook_secret_ciphertext',key:['tenant_id','id'],context:r=>webhookContext(r.tenant_id,r.id)},
  {table:'apps',column:'webhook_previous_secret_ciphertext',key:['tenant_id','id'],context:r=>webhookContext(r.tenant_id,r.id)+'/previous'},
+ {table:'alert_channels',column:'secret_ciphertext',key:['tenant_id'],context:r=>alertChannelContext(r.tenant_id)},
 ];
+export const alertChannelContext=tenantId=>'alert-channel-secret/'+tenantId;
 export const webhookContext=(tenantId,appId)=>'webhook-secret/'+tenantId+'/'+appId;
 const cols=s=>[...new Set([...s.key,...(s.extra||[])])].join(',');
 // Rows whose column holds a sealed value (revoked accounts hold '').

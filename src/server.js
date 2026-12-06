@@ -20,6 +20,7 @@ import {metrics,status} from './monitoring.js';
 import {enforceConfig} from './config.js';
 import {createLogger,errorInfo} from './log.js';
 import {csvCell,csvLines} from './csv.js';
+import {SEVERITIES,FORMATS,listAlerts,acknowledge,channelView,setChannel,removeChannel,startAlerts,evaluateAlerts} from './alerts.js';
 import {FIELDS as RETENTION_FIELDS,LIMITS as RETENTION_LIMITS,policyFor,runRetention,eraseAccount} from './retention.js';
 import {MAX_ITEMS as MAX_BATCH_ITEMS,MAX_RUNNING_PER_APP as MAX_RUNNING_BATCHES,createBatch,cancelBatch,itemCounts,batchView,batchItems} from './batches.js';
 import {ALL,KINDS,QuotaExceeded,countUsage,clientUsage,headroom,checkTimezone,currentPeriod,scopeOf,timezone} from './usage.js';
@@ -380,6 +381,31 @@ api.post('/admin/submissions/:id/reconcile',{preHandler:write},async(r,p)=>{cons
 // ---- Webhooks (milestone 6). The secret is shown once, when issued or rotated. ----
 const appRow=(c,tenantId,id)=>c.query('SELECT * FROM apps WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[tenantId,id]).then(q=>q.rows[0]);
 const ids=(r,p)=>{const tenantId=r.body?.tenantId;if(!uuid(tenantId)||!uuid(r.params.id)){p.code(400).send({error:'invalid_request'});return null;}return tenantId;};
+// ---- Status and alerts (db/011.sql, src/alerts.js). ----
+// An organisation's alerts plus gateway-wide ones. status: open (default) | resolved | all.
+api.get('/admin/alerts',{preHandler:admin},async(r,p)=>{const t=tenantQuery(r,p);if(!t)return;const status=r.query.status||'open';
+ if(!['open','resolved','all'].includes(status))return p.code(400).send({error:'invalid_request'});return listAlerts(db,{tenantId:t,status});});
+// Event alerts close; others stay open until their problem clears. Gateway-wide alerts: owners only.
+api.post('/admin/alerts/:id/acknowledge',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});
+ const out=await transaction(c=>acknowledge(c,{tenantId,alertId:r.params.id,by:r.actor.username,owner:r.actor.role==='owner'}));
+ if(out.error)return p.code(out.error==='not_found'?404:out.error==='forbidden'?403:409).send(out.status?{error:out.error,status:out.status}:{error:out.error});return out.alert;});
+// Re-runs the checks now (one instance at a time) and returns the open alerts.
+api.post('/admin/alerts/evaluate',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId))return p.code(400).send({error:'invalid_request'});
+ await evaluateAlerts(db,{portalEnabled:!!portal,wait:true});return listAlerts(db,{tenantId,status:'open'});});
+api.get('/admin/alert-channel',{preHandler:admin},async(r,p)=>{const t=tenantQuery(r,p);if(!t)return;return {channel:await channelView(db,t)};});
+// json: a signing secret is issued (and returned once) when there is none, or with rotateSecret. chat: no secret.
+api.put('/admin/alert-channel',{preHandler:write},async(r,p)=>{const {tenantId,url,format='json',minSeverity='warning',rotateSecret=false}=r.body||{};if(!uuid(tenantId))return p.code(400).send({error:'invalid_request'});
+ if(!FORMATS.includes(format)||!SEVERITIES.includes(minSeverity)||typeof rotateSecret!=='boolean')return p.code(400).send({error:'invalid_request'});
+ // No url keeps the saved one (a chat address is not shown back, so the console cannot resend it).
+ let href=null;if(url!==undefined&&url!==''){const u=parseWebhookUrl(url);if(!u)return p.code(400).send({error:'invalid_url'});href=u.href;}
+ const out=await transaction(c=>setChannel(c,{tenantId,url:href,format,minSeverity,by:r.actor.username,rotateSecret}));
+ if(out.error)return p.code(400).send({error:out.error});return {channel:await channelView(db,tenantId),...(out.secret?{secret:out.secret}:{})};});
+api.post('/admin/alert-channel/remove',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId))return p.code(400).send({error:'invalid_request'});
+ const out=await transaction(c=>removeChannel(c,{tenantId,by:r.actor.username}));return out.error?p.code(404).send(out):{ok:true};});
+api.post('/admin/alert-channel/test',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId))return p.code(400).send({error:'invalid_request'});
+ const id=await transaction(async c=>{const q=await c.query("INSERT INTO alert_notifications(tenant_id,event) SELECT tenant_id,'alert.test' FROM alert_channels WHERE tenant_id=$1 RETURNING id",[tenantId]);if(!q.rowCount)return null;
+  await audit(c,tenantId,r.actor.username,'alert_channel.test','channel');return q.rows[0].id;});
+ return id?p.code(202).send({notificationId:id}):p.code(404).send({error:'not_found'});});
 api.get('/admin/apps/:id/webhook',{preHandler:admin},async(r,p)=>{const tenantId=r.query?.tenantId;if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});if(!allowed(r.actor,tenantId))return p.code(403).send({error:'forbidden'});
  const app=(await db.query('SELECT webhook_url,webhook_secret_issued_at,webhook_previous_until FROM apps WHERE tenant_id=$1 AND id=$2',[tenantId,r.params.id])).rows[0];if(!app)return p.code(404).send({error:'not_found'});
  const deliveries=(await db.query('SELECT id,event,status,attempts,last_status,last_error,created_at,delivered_at,next_attempt_at FROM webhook_deliveries WHERE tenant_id=$1 AND app_id=$2 ORDER BY created_at DESC LIMIT 25',[tenantId,r.params.id])).rows;
@@ -417,6 +443,7 @@ api.get('/metrics',async(r,p)=>{const t=process.env.METRICS_TOKEN;if(!t||t.lengt
 api.get('/admin/status',{preHandler:admin},async r=>status(db,r.actor.role==='owner'?null:r.actor.tenant_id));
 
 const dispatcher=process.env.WEBHOOKS_ENABLED==='false'?null:startDispatcher(db);
+const alerter=process.env.ALERTS_ENABLED==='false'?null:startAlerts(db,{portalEnabled:!!portal,log});
 // Housekeeping, safe to run on every instance: expired sign-in state, idle rate-limit buckets, workers
 // gone for a day, and the retention purge (src/retention.js; one instance at a time).
 async function housekeeping(){
@@ -427,6 +454,6 @@ async function housekeeping(){
   retention:await runRetention(db)};
 }
 const housekeeper=setInterval(()=>housekeeping().then(n=>log.debug({counts:n},'housekeeping'),e=>log.warn({err:errorInfo(e)},'housekeeping failed')),Number(process.env.HOUSEKEEPING_MS||600000));housekeeper.unref();
-for(const sig of ['SIGINT','SIGTERM'])process.once(sig,async()=>{log.info({signal:sig},'shutting down');clearInterval(housekeeper);dispatcher?.stop();await api.close().catch(()=>{});await db.end().catch(()=>{});process.exit(0);});
+for(const sig of ['SIGINT','SIGTERM'])process.once(sig,async()=>{log.info({signal:sig},'shutting down');clearInterval(housekeeper);dispatcher?.stop();alerter?.stop();await api.close().catch(()=>{});await db.end().catch(()=>{});process.exit(0);});
 await api.listen({host:'0.0.0.0',port:Number(process.env.PORT||3000)});
 log.info({port:Number(process.env.PORT||3000),adapter:portal?.name||'disabled',vaultKey:currentKeyId()},'api started');

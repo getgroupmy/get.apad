@@ -27,13 +27,16 @@ DOMAIN=gateway.example.org PUBLIC_URL=https://gateway.example.org TRUST_PROXY=1 
   - `getapad_browser_sessions{status}`, `getapad_submissions{status}`
   - `getapad_webhook_deliveries{status}`
   - `getapad_workers_live`, `getapad_worker_last_seen_seconds` (workers record a heartbeat every 10 seconds)
+  - `getapad_alerts_open{severity}`: open alerts (docs/ALERTS.md)
 - `GET /admin/status` (console, **Overview → System status**): worker, queue, webhook failures, submissions waiting, and for owners the vault key in use and how many values are still on an old key.
 
-Suggested alerts:
+The gateway raises most of these itself, per organisation, in the console and by notice (docs/ALERTS.md).
+From outside, it cannot report its own database or every instance being down, so also alert on:
 
 | Condition | Meaning |
 |---|---|
 | `getapad_database_up == 0` or `/ready` failing | Database down |
+| `getapad_alerts_open{severity="critical"} > 0` | A critical alert is open (console: Overview → Alerts) |
 | `getapad_workers_live == 0` while the adapter is enabled | Worker down; jobs queue up |
 | `getapad_jobs_oldest_queued_seconds > 300` | Queue stuck or worker overloaded |
 | `getapad_submissions{status="uncertain"} > 0` | A person must reconcile (docs/SUBMISSIONS.md) |

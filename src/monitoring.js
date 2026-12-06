@@ -2,6 +2,7 @@
 // results, so the metrics endpoint is safe to scrape from a monitoring system.
 import {currentKeyId} from './vault.js';
 import {SEALED} from './sealed.js';
+import {openCounts} from './alerts.js';
 
 const esc=v=>String(v).replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/\n/g,'\\n');
 function gauge(out,name,help,rows){
@@ -24,6 +25,7 @@ export async function metrics(db){
  const w=await q("SELECT count(*) FILTER (WHERE seen_at>now()-interval '60 seconds')::int AS live,COALESCE(EXTRACT(EPOCH FROM now()-max(seen_at)),-1)::float AS age FROM worker_heartbeats");
  gauge(out,'getapad_workers_live','Workers seen in the last 60 seconds.',[{value:w[0].live}]);
  gauge(out,'getapad_worker_last_seen_seconds','Seconds since any worker was last seen (-1 if never).',[{value:Math.round(w[0].age)}]);
+ gauge(out,'getapad_alerts_open','Open alerts by severity.',await openCounts(db));
  return out.join('\n')+'\n';
 }
 
