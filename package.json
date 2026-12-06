@@ -7,6 +7,7 @@
     "test": "LOG_LEVEL=${LOG_LEVEL:-silent} node --test --test-concurrency=1 \"test/*.test.js\"",
     "worker": "node src/worker.js",
     "reauth": "node scripts/reauth.js",
+    "discover": "node scripts/discover.js",
     "rotate-vault-key": "node scripts/rotate-vault-key.js",
     "verify": "node scripts/verify.js",
     "preflight": "node scripts/preflight.js"
