@@ -7,7 +7,7 @@ import {randomBytes} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {chromium} from 'playwright';
 import {seal,unseal} from './vault.js';
-import {claim,finish,renew,expireLeases,purgeResults,markUncertain,JOB_SCOPE} from './jobs.js';
+import {claim,finish,renew,expireLeases,markUncertain,JOB_SCOPE} from './jobs.js';
 import {permits} from './policy.js';
 import {feedBatches} from './batches.js';
 import {loadAdapter} from './portal/adapters.js';
@@ -201,14 +201,13 @@ async function main(){
  const worker=process.env.WORKER_ID||'worker-'+randomBytes(4).toString('hex');
  const concurrency=Math.max(1,Number(process.env.WORKER_CONCURRENCY||1)),poll=Number(process.env.WORKER_POLL_MS||1000);
  const browser=await chromium.launch({headless:true});
- let stopping=false,lastPurge=0,lastBeat=0;const running=new Set();
+ let stopping=false,lastBeat=0;const running=new Set();
  for(const sig of ['SIGINT','SIGTERM'])process.on(sig,()=>{stopping=true;});
  log.info({worker,adapter:adapter.name,concurrency},'worker started');
  // One line per job: identifiers, kind, outcome and duration. Never inputs, results, payloads or session state.
  const logged=job=>{const t=Date.now();return runJob({db,browser,adapter,worker},job).then(async()=>{const row=(await db.query('SELECT status,error FROM jobs WHERE id=$1',[job.id]).catch(()=>({rows:[]}))).rows[0];log.info({jobId:job.id,tenantId:job.tenant_id,accountId:job.account_id,kind:job.kind,status:row?.status,error:row?.error||undefined,ms:Date.now()-t},'job finished');},e=>log.error({jobId:job.id,kind:job.kind,err:errorInfo(e)},'job crashed'));};
  while(!stopping){
   await expireLeases(db);
-  if(Date.now()-lastPurge>60000){lastPurge=Date.now();await purgeResults(db);}
   if(Date.now()-lastBeat>10000){lastBeat=Date.now();await heartbeat(db,worker,adapter.name,running.size).catch(()=>{});}
   // Queue what fits of running bulk lookups; a failure here must not stop the worker running jobs.
   await feedBatches(db,adapter).catch(e=>log.error({err:errorInfo(e)},'batch feed failed'));

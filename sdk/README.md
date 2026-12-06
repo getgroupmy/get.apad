@@ -83,6 +83,8 @@ submission. If the hashes differ, it stops with `payload_hash_mismatch` and noth
 Nothing reaches the portal until a person approves. `uncertain` is not a final status, because the
 gateway is still checking whether the portal received the submission. The gateway never retries a
 submission blindly, and you should not either: to repeat a request, reuse the same idempotency key.
+Payloads and receipts are kept for the organisation's retention period after a submission ends (90 days
+by default); after that `contentPurged` is true and `receipt` is null, so store a receipt you need to keep.
 
 ## Usage and quotas
 

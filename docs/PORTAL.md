@@ -41,7 +41,8 @@ enum; every field required, `nullable` for "may be empty", unknown fields reject
   match is **never returned**: the job fails with `invalid_result`, usually a sign that the portal page
   changed and the adapter needs updating.
 - Input and result are sealed with `VAULT_KEY`, bound to the job, because they may hold personal data.
-  The worker deletes both `JOB_RESULT_TTL_HOURS` (default 24) after the job finishes; the job record stays.
+  Both are deleted `JOB_RESULT_TTL_HOURS` (default 24) after the job finishes, or after the organisation's
+  own period (docs/RETENTION.md); the job record stays.
 - Job errors are codes only. Browser error messages can contain page URLs, which may carry the input,
   so they are never stored (unexpected failures are `portal_error`, plus the error class name).
 - The audit records the client, account and lookup type, never the input.
@@ -79,7 +80,7 @@ on an unapproved address, fails the job with `navigation_blocked`.
 
 ## Running the worker
 `npm run worker` with `DATABASE_URL`, `VAULT_KEY` and `PORTAL_ADAPTER`. Options: `WORKER_CONCURRENCY` (1),
-`WORKER_POLL_MS` (1000), `WORKER_JOB_TIMEOUT_MS` (60000), `WORKER_ID`, `JOB_RESULT_TTL_HOURS` (24). With Compose:
+`WORKER_POLL_MS` (1000), `WORKER_JOB_TIMEOUT_MS` (60000), `WORKER_ID`. With Compose:
 `docker compose --profile worker up` (image from `Dockerfile.worker`, whose Playwright version must
 match `package.json`). SIGTERM lets running jobs finish.
 

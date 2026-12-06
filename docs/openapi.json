@@ -1926,6 +1926,10 @@
        "object",
        "null"
       ]
+     },
+     "contentPurged": {
+      "type": "boolean",
+      "description": "True once the payload and receipt were removed under the organisation's retention policy or an erasure request (docs/RETENTION.md). The record, status and payload hash stay."
      }
     }
    },

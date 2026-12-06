@@ -53,9 +53,10 @@ still checked item by item, because other requests use the same quotas while the
   so a spreadsheet shows it as text.
 - `GET /v1/batches?status=` lists the client's 50 most recent batches.
 
-Inputs and results are kept for `JOB_RESULT_TTL_HOURS` (default 24) after each item's job finishes,
-like single lookups; after that the result is gone (`resultExpired`, or `result_expired` in the CSV).
-Batch progress and counts are kept. A client can read a batch only while it still holds the `lookup`
+Inputs and results are kept for the organisation's lookup-data period (default `JOB_RESULT_TTL_HOURS`,
+24) after each item's job finishes, like single lookups; after that the result is gone (`resultExpired`, or `result_expired` in the CSV).
+Ended batches and their items are deleted after the organisation's bulk lookup period (default
+`BATCH_RETENTION_DAYS`, 90; see docs/RETENTION.md), after which the batch reads as `not_found`. A client can read a batch only while it still holds the `lookup`
 permission on the account.
 
 ## Idempotency

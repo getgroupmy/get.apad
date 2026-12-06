@@ -56,4 +56,4 @@ Never logged: headers (so no `Authorization` tokens), request and response bodie
 
 ## Housekeeping
 
-Every API instance runs a clean-up every 10 minutes (`HOUSEKEEPING_MS`): expired console sessions and sign-in challenges, idle rate-limit buckets, finished webhook deliveries older than `WEBHOOK_RETENTION_DAYS` (30), and workers not seen for a day. Lookup inputs and results are already removed after `JOB_RESULT_TTL_HOURS` by the worker.
+Every API instance runs a clean-up every 10 minutes (`HOUSEKEEPING_MS`): expired console sessions and sign-in challenges, idle rate-limit buckets, workers not seen for a day, and the retention purge (docs/RETENTION.md): lookup inputs and results, submission payloads and receipts, ended bulk lookups and finished webhook deliveries past each organisation's periods. Only one instance purges at a time.

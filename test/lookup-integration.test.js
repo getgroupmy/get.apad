@@ -8,7 +8,7 @@ import {chromium} from 'playwright';
 import {startFakePortal} from './fixtures/fake-portal.js';
 import {loadAdapter} from '../src/portal/adapters.js';
 import {openSignIn,captureSession} from '../scripts/reauth.js';
-import {purgeResults} from '../src/jobs.js';
+import {runRetention} from '../src/retention.js';
 
 test('typed lookups through the API and worker against PostgreSQL and a fake portal',{skip:!process.env.TEST_DATABASE_URL,timeout:90000},async t=>{
  const db=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL});t.after(()=>db.end());
@@ -71,7 +71,7 @@ test('typed lookups through the API and worker against PostgreSQL and a fake por
  assert.equal((await req('/v1/jobs/'+found.id,{key:app.key})).result.status,'active');
 
  // Results are kept for a limited time.
- await db.query("UPDATE jobs SET finished_at=now()-interval '2 days' WHERE id=$1",[found.id]);assert.ok(await purgeResults(db,24)>=1);
+ await db.query("UPDATE jobs SET finished_at=now()-interval '2 days' WHERE id=$1",[found.id]);assert.ok((await runRetention(db,{tenantId,wait:true,env:{JOB_RESULT_TTL_HOURS:'24'}}))[tenantId].jobData>=1);
  const purged=await req('/v1/jobs/'+found.id,{key:app.key});assert.equal(purged.result,null);assert.equal(purged.resultExpired,true);
 
  // The portal ends the session: the lookup reports it and new lookups are refused until a person signs in.

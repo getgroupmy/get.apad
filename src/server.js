@@ -20,6 +20,7 @@ import {metrics,status} from './monitoring.js';
 import {enforceConfig} from './config.js';
 import {createLogger,errorInfo} from './log.js';
 import {csvCell,csvLines} from './csv.js';
+import {FIELDS as RETENTION_FIELDS,LIMITS as RETENTION_LIMITS,policyFor,runRetention,eraseAccount} from './retention.js';
 import {MAX_ITEMS as MAX_BATCH_ITEMS,MAX_RUNNING_PER_APP as MAX_RUNNING_BATCHES,createBatch,cancelBatch,itemCounts,batchView,batchItems} from './batches.js';
 import {ALL,KINDS,QuotaExceeded,countUsage,clientUsage,headroom,checkTimezone,currentPeriod,scopeOf,timezone} from './usage.js';
 const log=createLogger('api');
@@ -69,7 +70,7 @@ api.addHook('onRequest',async(r,p)=>{if(!r.url.startsWith('/v1/'))return;
 const assets=[['/console','admin.html','text/html; charset=utf-8'],['/console/admin.css','admin.css','text/css; charset=utf-8'],['/console/admin.js','admin.js','text/javascript; charset=utf-8']];
 for(const [path,file,type] of assets)api.get(path,async(r,p)=>p.header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'").type(type).send(await readFile(new URL('./static/'+file,import.meta.url),'utf8')));
 api.get('/',async(r,p)=>p.redirect('/console'));
-api.get('/admin/snapshot',{preHandler:admin},async(r)=>{const queries={tenants:'SELECT id,name FROM tenants ORDER BY name,id',accounts:'SELECT tenant_id,id,label,active,consent_by,consent_reference,consent_at,revoked_by,revoked_at FROM accounts ORDER BY label,id',apps:'SELECT tenant_id,id,name,active,key_issued_at,revoked_by,revoked_at,webhook_url,webhook_secret_issued_at,webhook_previous_until FROM apps ORDER BY name,id',grants:'SELECT tenant_id,account_id,app_id,scopes,active FROM grants ORDER BY tenant_id,account_id,app_id',audit:'SELECT tenant_id,actor,action,target,created_at FROM audit ORDER BY id DESC LIMIT 200',sessions:'SELECT tenant_id,account_id,status,imported_by,imported_at,checked_at FROM browser_sessions ORDER BY imported_at',submissions:'SELECT tenant_id,id,account_id,app_id,type,payload_hash,status,attempts,requested_at,approved_by,approved_at,error,created_at,updated_at FROM submissions ORDER BY created_at DESC LIMIT 200',jobs:'SELECT tenant_id,id,account_id,app_id,kind,lookup,submission_id,status,requested_by,error,created_at,started_at,finished_at FROM jobs ORDER BY created_at DESC LIMIT 100'};const results=await Promise.all(Object.entries(queries).map(async([key,sql])=>{if(r.actor.role==='owner')return [key,(await db.query(sql)).rows];const col=key==='tenants'?'id':'tenant_id';const filtered=sql.replace(' ORDER BY ', ' WHERE '+col+'=$1 ORDER BY ');return [key,(await db.query(filtered,[r.actor.tenant_id])).rows];}));return Object.fromEntries(results);});
+api.get('/admin/snapshot',{preHandler:admin},async(r)=>{const queries={tenants:'SELECT id,name FROM tenants ORDER BY name,id',accounts:'SELECT tenant_id,id,label,active,consent_by,consent_reference,consent_at,revoked_by,revoked_at,erased_at,erased_by,erasure_reference FROM accounts ORDER BY label,id',apps:'SELECT tenant_id,id,name,active,key_issued_at,revoked_by,revoked_at,webhook_url,webhook_secret_issued_at,webhook_previous_until FROM apps ORDER BY name,id',grants:'SELECT tenant_id,account_id,app_id,scopes,active FROM grants ORDER BY tenant_id,account_id,app_id',audit:'SELECT tenant_id,actor,action,target,created_at FROM audit ORDER BY id DESC LIMIT 200',sessions:'SELECT tenant_id,account_id,status,imported_by,imported_at,checked_at FROM browser_sessions ORDER BY imported_at',submissions:'SELECT tenant_id,id,account_id,app_id,type,payload_hash,status,attempts,requested_at,approved_by,approved_at,error,created_at,updated_at,content_purged_at FROM submissions ORDER BY created_at DESC LIMIT 200',jobs:'SELECT tenant_id,id,account_id,app_id,kind,lookup,submission_id,status,requested_by,error,created_at,started_at,finished_at FROM jobs ORDER BY created_at DESC LIMIT 100'};const results=await Promise.all(Object.entries(queries).map(async([key,sql])=>{if(r.actor.role==='owner')return [key,(await db.query(sql)).rows];const col=key==='tenants'?'id':'tenant_id';const filtered=sql.replace(' ORDER BY ', ' WHERE '+col+'=$1 ORDER BY ');return [key,(await db.query(filtered,[r.actor.tenant_id])).rows];}));return Object.fromEntries(results);});
 api.get('/health',async()=>({status:'ok',liveAutomation:false}));
 // Readiness: process up and database reachable. Says nothing about the APAD portal (not connected).
 api.get('/ready',async(r,p)=>{try{await db.query('SELECT 1');return {status:'ready',database:'ok',liveAutomation:false};}catch{return p.code(503).send({status:'not_ready',database:'unreachable',liveAutomation:false});}});
@@ -191,6 +192,27 @@ api.get('/admin/usage.csv',{preHandler:admin},async(r,p)=>{const t=tenantQuery(r
  await audit(db,t,r.actor.username,'usage.export',`${from}..${to}`);
  const lines=[['month','organisation','client_id','client','account_id','account','kind','count'],...rows.map(x=>[x.month,x.tenant,x.app_id,x.app,x.account_id,x.account,x.kind,x.count])].map(l=>l.map(csvCell).join(','));
  return p.header('Content-Type','text/csv; charset=utf-8').header('Content-Disposition',`attachment; filename="usage-${from}-to-${to}.csv"`).send(lines.join('\r\n')+'\r\n');});
+// ---- Data retention and erasure (db/010.sql, src/retention.js). ----
+api.get('/admin/retention',{preHandler:admin},async(r,p)=>{const t=tenantQuery(r,p);if(!t)return;return policyFor(db,t);});
+// Sets any of the periods; null returns one to the gateway default. Shorter periods apply at the next purge.
+api.put('/admin/retention',{preHandler:write},async(r,p)=>{const {tenantId,...rest}=r.body||{};if(!uuid(tenantId))return p.code(400).send({error:'invalid_request'});
+ const keys=Object.keys(rest),bad=keys.filter(k=>!Object.hasOwn(RETENTION_FIELDS,k)||(rest[k]!==null&&!(Number.isInteger(rest[k])&&rest[k]>=RETENTION_LIMITS[k][0]&&rest[k]<=RETENTION_LIMITS[k][1])));
+ if(!keys.length||bad.length)return p.code(400).send({error:'invalid_retention',fields:bad,limits:RETENTION_LIMITS});
+ await transaction(async c=>{
+  const cols=keys.map(k=>RETENTION_FIELDS[k]);
+  await c.query(`INSERT INTO retention(tenant_id,${cols.join(',')},updated_by,updated_at) VALUES($1,${cols.map((_,i)=>'$'+(i+3)).join(',')},$2,now())
+   ON CONFLICT(tenant_id) DO UPDATE SET ${cols.map(c=>c+'=EXCLUDED.'+c).join(',')},updated_by=EXCLUDED.updated_by,updated_at=now()`,[tenantId,r.actor.username,...keys.map(k=>rest[k])]);
+  await audit(c,tenantId,r.actor.username,'retention.set',keys.map(k=>k+'='+(rest[k]??'default')).join(' '));});
+ return policyFor(db,tenantId);});
+// Runs the purge for one organisation now, and returns what it removed.
+api.post('/admin/retention/run',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId))return p.code(400).send({error:'invalid_request'});
+ const out=await runRetention(db,{tenantId,actor:r.actor.username,wait:true});return {purged:out[tenantId.toLowerCase()]};});
+// Erases what is stored about a revoked account (see eraseAccount). Cannot be undone.
+const ERASURE_REF=/^[\p{L}\p{N} .,:;#\/_()-]{1,100}$/u;
+api.post('/admin/accounts/:id/erase',{preHandler:write},async(r,p)=>{const {tenantId,reference}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});
+ if(typeof reference!=='string'||!ERASURE_REF.test(reference.trim()))return p.code(400).send({error:'invalid_reference'});
+ const out=await transaction(c=>eraseAccount(c,{tenantId,accountId:r.params.id,by:r.actor.username,reference:reference.trim()}));
+ if(out.error)return p.code(out.error==='not_found'?404:409).send({error:out.error});return {erased:true,counts:out.counts};});
 // ---- Bulk lookups (db/009.sql, src/batches.js). ----
 // A client sends up to MAX_ITEMS inputs for one lookup type on one account. Nothing is queued here: the
 // worker queues the items a few at a time, rechecking access and quotas for each, so a batch cannot fill
@@ -272,7 +294,7 @@ api.post('/admin/batches/:id/cancel',{preHandler:write},async(r,p)=>{const {tena
 const submissionsEnabled=()=>process.env.SUBMISSIONS_ENABLED==='true';
 const IDEMPOTENCY=/^[A-Za-z0-9._:-]{8,100}$/,HASH=/^[0-9a-f]{64}$/;
 const SUB_ERRORS=new Set(['not_signed_in','no_session','navigation_blocked','job_timeout','portal_error','lease_expired','unreadable_response','not_found_on_portal','confirmed_by_reconciliation','integrity_check_failed','submissions_disabled','forbidden','account_not_active','account_revoked','worker_lost_before_submit','unknown_submission_type','payload_missing']);
-const subView=(x,{payload=false}={})=>({id:x.id,accountId:x.account_id,type:x.type,status:x.status,payloadHash:x.payload_hash,attempts:x.attempts,error:x.error?(SUB_ERRORS.has(x.error)||/^[a-z_]{1,40}$/.test(x.error)?x.error:'portal_error'):null,createdAt:x.created_at,updatedAt:x.updated_at,
+const subView=(x,{payload=false}={})=>({id:x.id,accountId:x.account_id,type:x.type,status:x.status,payloadHash:x.payload_hash,attempts:x.attempts,contentPurged:!!x.content_purged_at,error:x.error?(SUB_ERRORS.has(x.error)||/^[a-z_]{1,40}$/.test(x.error)?x.error:'portal_error'):null,createdAt:x.created_at,updatedAt:x.updated_at,
  receipt:x.receipt_ciphertext?JSON.parse(unseal(x.receipt_ciphertext,receiptContext(x.tenant_id,x.id))):null,...(payload?{payload:x.payload_ciphertext?JSON.parse(unseal(x.payload_ciphertext,submissionContext(x.tenant_id,x.id))):null}:{})});
 // The client's submission, if it still holds one of the scopes on its account.
 async function clientSubmission(r,p,scopesNeeded){
@@ -332,6 +354,8 @@ api.post('/admin/submissions/:id/approve',{preHandler:write},async(r,p)=>{const 
   const sub=(await c.query('SELECT * FROM submissions WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[tenantId,r.params.id])).rows[0];if(!sub)return 'not_found';
   if(!['pending_approval','not_submitted'].includes(sub.status))return 'invalid_state';
   if(h!==sub.payload_hash)return 'hash_mismatch';
+  // Removed by retention or erasure: there is nothing left to send.
+  if(!sub.payload_ciphertext)return 'content_purged';
   const g=(await c.query('SELECT g.*,(a.active AND a.consent_at IS NOT NULL) AS account_active,s.active AS app_active FROM grants g JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id JOIN apps s ON s.tenant_id=g.tenant_id AND s.id=g.app_id WHERE g.tenant_id=$1 AND g.account_id=$2 AND g.app_id=$3',[tenantId,sub.account_id,sub.app_id])).rows[0];
   if(!permits(g,'submit'))return 'client_not_permitted';
   const sess=(await c.query('SELECT status FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2',[tenantId,sub.account_id])).rows[0];
@@ -393,15 +417,14 @@ api.get('/metrics',async(r,p)=>{const t=process.env.METRICS_TOKEN;if(!t||t.lengt
 api.get('/admin/status',{preHandler:admin},async r=>status(db,r.actor.role==='owner'?null:r.actor.tenant_id));
 
 const dispatcher=process.env.WEBHOOKS_ENABLED==='false'?null:startDispatcher(db);
-// Housekeeping, safe to run on every instance: expired sign-in state, idle rate-limit buckets, finished
-// webhook deliveries past WEBHOOK_RETENTION_DAYS (default 30) and workers gone for a day.
-const retentionDays=Math.max(1,Number(process.env.WEBHOOK_RETENTION_DAYS||30));
+// Housekeeping, safe to run on every instance: expired sign-in state, idle rate-limit buckets, workers
+// gone for a day, and the retention purge (src/retention.js; one instance at a time).
 async function housekeeping(){
  const q=async(sql,args)=>(await db.query(sql,args)).rowCount;
  return {sessions:await q('DELETE FROM console_sessions WHERE expires_at<=now()'),challenges:await q('DELETE FROM console_mfa_challenges WHERE expires_at<=now()'),
   rateLimits:await q("DELETE FROM rate_limits WHERE at<now()-interval '1 hour'"),
-  webhookDeliveries:await q("DELETE FROM webhook_deliveries WHERE status<>'pending' AND created_at<now()-($1::text||' days')::interval",[String(retentionDays)]),
-  heartbeats:await q("DELETE FROM worker_heartbeats WHERE seen_at<now()-interval '1 day'")};
+  heartbeats:await q("DELETE FROM worker_heartbeats WHERE seen_at<now()-interval '1 day'"),
+  retention:await runRetention(db)};
 }
 const housekeeper=setInterval(()=>housekeeping().then(n=>log.debug({counts:n},'housekeeping'),e=>log.warn({err:errorInfo(e)},'housekeeping failed')),Number(process.env.HOUSEKEEPING_MS||600000));housekeeper.unref();
 for(const sig of ['SIGINT','SIGTERM'])process.once(sig,async()=>{log.info({signal:sig},'shutting down');clearInterval(housekeeper);dispatcher?.stop();await api.close().catch(()=>{});await db.end().catch(()=>{});process.exit(0);});
