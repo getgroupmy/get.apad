@@ -63,7 +63,8 @@ test('signed webhooks with retries and secret rotation, metrics and status again
  assert.ok(seen.has(created.json.id),'first attempt was refused and retried');
  assert.deepEqual(Object.keys(created.json.data).sort(),['accountId','attempts','previousStatus','status','submissionId','type']);
  assert.ok(!created.body.includes('Alice'),'no payload in webhooks');
- const row=(await db.query('SELECT attempts,status,last_status FROM webhook_deliveries WHERE id=$1',[created.json.id])).rows[0];assert.equal(row.status,'delivered');assert.equal(row.attempts,2);
+ // The receiver records a notice before answering, so the gateway may not have marked it delivered yet.
+ const row=await waitFor(async()=>(await db.query("SELECT attempts,status,last_status FROM webhook_deliveries WHERE id=$1 AND status='delivered'",[created.json.id])).rows[0],'delivered status');assert.equal(row.attempts,2);
  failFirst=false;
  await req(`/v1/submissions/${draft.id}/request`,{method:'POST',key:app.key,body:{payloadHash:draft.payloadHash}});
  const asked=await waitFor(()=>got.find(g=>g.json.data.submissionId===draft.id&&g.json.data.status==='pending_approval'),'pending_approval event');assert.equal(asked.json.data.previousStatus,'draft');
@@ -92,7 +93,10 @@ test('signed webhooks with retries and secret rotation, metrics and status again
  await req(`/admin/apps/${app.id}/webhook`,{method:'PUT',body:{tenantId,url:'http://127.0.0.1:1/unreachable'}});
  await db.query("UPDATE webhook_deliveries SET attempts=7 WHERE app_id=$1 AND status='pending'",[app.id]);
  const test4=await req(`/admin/apps/${app.id}/webhook/test`,{method:'POST',body:{tenantId},status:202});
- await db.query('UPDATE webhook_deliveries SET attempts=7 WHERE id=$1',[test4.deliveryId]);
+ // Skip ahead to the last attempt, but only while the delivery is not in flight: a dispatcher that has
+ // already claimed it (next_attempt_at pushed 60 s ahead) writes back the count it read, which would
+ // undo this and leave seven slow retries. Retry the update until it lands between attempts.
+ await waitFor(async()=>(await db.query("UPDATE webhook_deliveries SET attempts=7,next_attempt_at=now() WHERE id=$1 AND status='pending' AND attempts<7 AND next_attempt_at<now()+interval '30 seconds'",[test4.deliveryId])).rowCount===1,'delivery between attempts');
  const failed=await waitFor(async()=>(await db.query("SELECT status,last_error,attempts FROM webhook_deliveries WHERE id=$1 AND status='failed'",[test4.deliveryId])).rows[0],'failed delivery');
  assert.equal(failed.last_error,'connection_failed');assert.equal(failed.attempts,8);
  const hist=await req(`/admin/apps/${app.id}/webhook?tenantId=${tenantId}`);assert.ok(hist.deliveries.some(d=>d.id===test4.deliveryId&&d.status==='failed'));

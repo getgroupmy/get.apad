@@ -119,19 +119,21 @@ export async function dispatchOnce(db,{limit=20}={}){
  return rows.length;
 }
 
+// Outcomes are written only while the delivery is still pending: if the webhook was removed (which
+// fails pending deliveries) while this attempt was in flight, the removal stands.
 async function deliver(db,d){
  const app=(await db.query('SELECT tenant_id,id,active,webhook_url,webhook_secret_ciphertext,webhook_previous_secret_ciphertext,webhook_previous_until FROM apps WHERE tenant_id=$1 AND id=$2',[d.tenant_id,d.app_id])).rows[0];
  const attempts=d.attempts+1;
  if(!app?.active||!app.webhook_url||!app.webhook_secret_ciphertext)
-  return db.query(`UPDATE webhook_deliveries SET status='failed',attempts=$2,last_error='webhook_removed',last_status=NULL WHERE id=$1`,[d.id,attempts]);
+  return db.query(`UPDATE webhook_deliveries SET status='failed',attempts=$2,last_error='webhook_removed',last_status=NULL WHERE id=$1 AND status='pending'`,[d.id,attempts]);
  const body=JSON.stringify({id:d.id,event:d.event,createdAt:d.created_at,data:d.payload});
  let res;
  try{res=await post(app.webhook_url,body,{'X-GetApad-Event':d.event,'X-GetApad-Delivery':d.id,'X-GetApad-Signature':sign(body,secretsFor(app))});}
  catch{res={error:'secret_unavailable'};}
  if(res.status>=200&&res.status<300)
-  return db.query(`UPDATE webhook_deliveries SET status='delivered',attempts=$2,last_status=$3,last_error=NULL,delivered_at=now() WHERE id=$1`,[d.id,attempts,res.status]);
+  return db.query(`UPDATE webhook_deliveries SET status='delivered',attempts=$2,last_status=$3,last_error=NULL,delivered_at=now() WHERE id=$1 AND status='pending'`,[d.id,attempts,res.status]);
  const error=res.error||'http_'+res.status,final=attempts>=MAX_ATTEMPTS;
- return db.query(`UPDATE webhook_deliveries SET status=$2,attempts=$3,last_status=$4,last_error=$5,next_attempt_at=now()+($6::text||' milliseconds')::interval WHERE id=$1`,[d.id,final?'failed':'pending',attempts,res.status||null,error,String(retryDelay(attempts))]);
+ return db.query(`UPDATE webhook_deliveries SET status=$2,attempts=$3,last_status=$4,last_error=$5,next_attempt_at=now()+($6::text||' milliseconds')::interval WHERE id=$1 AND status='pending'`,[d.id,final?'failed':'pending',attempts,res.status||null,error,String(retryDelay(attempts))]);
 }
 
 // Runs the dispatcher until stop() is called. Errors are swallowed and retried on the next tick.
