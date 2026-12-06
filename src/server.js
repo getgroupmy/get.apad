@@ -1,11 +1,11 @@
-import Fastify from 'fastify';
+import Fastify,{LogController} from 'fastify';
 import {readFile} from 'node:fs/promises';
 import pg from 'pg';
 import {randomUUID,randomBytes,createHash,timingSafeEqual} from 'node:crypto';
 import {seal,unseal,currentKeyId} from './vault.js';
 import {permits,scopes} from './policy.js';
 import {registerAdminAuth} from './admin-auth.js';
-import {rateLimiter} from './rate-limit.js';
+import {sharedLimiter} from './rate-limit.js';
 import {readdir} from 'node:fs/promises';
 import {enqueue} from './jobs.js';
 import {loadAdapter,describe} from './portal/adapters.js';
@@ -17,8 +17,12 @@ import {verifyAudit} from './audit.js';
 import {webhookContext} from './sealed.js';
 import {parseWebhookUrl,newSecret,sealSecret,startDispatcher} from './webhooks.js';
 import {metrics,status} from './monitoring.js';
-const {DATABASE_URL,ADMIN_TOKEN,VAULT_KEY}=process.env;
-if(!DATABASE_URL || !ADMIN_TOKEN || ADMIN_TOKEN.length<32 || Buffer.from(VAULT_KEY||'','base64').length!==32)throw Error('Configure database and strong secrets');
+import {enforceConfig} from './config.js';
+import {createLogger,errorInfo} from './log.js';
+const log=createLogger('api');
+// Refuses unsafe settings (always for weak secrets; with NODE_ENV=production for everything in scripts/preflight.js).
+try{for(const w of enforceConfig(process.env,{role:'api'}))log.warn({check:'config'},w);}catch(e){log.fatal(e.message);process.exit(1);}
+const {DATABASE_URL,ADMIN_TOKEN}=process.env;
 currentKeyId(); // also checks VAULT_PREVIOUS_KEYS
 const db=new pg.Pool({connectionString:DATABASE_URL});
 // Portal adapter: 'disabled' unless configured. Loaded at startup so a bad setting fails fast.
@@ -29,18 +33,34 @@ const portal=loadAdapter();
 // the per-IP throttles depend on. Values: true (trust any), a hop count, or comma-separated proxy addresses.
 const trustProxy=(v=>!v||v==='false'?false:v==='true'?true:/^\d+$/.test(v)?Number(v):v.split(',').map(x=>x.trim()))(process.env.TRUST_PROXY);
 const hsts=String(process.env.PUBLIC_URL||'').startsWith('https://');
-const api=Fastify({logger:false,bodyLimit:65536,trustProxy});
+// Request ids: from the proxy if it sends a well-formed X-Request-Id, else new. Returned on every response.
+const REQ_ID=/^[A-Za-z0-9._-]{8,64}$/;
+const api=Fastify({loggerInstance:log,logController:new LogController({disableRequestLogging:true}),bodyLimit:65536,trustProxy,requestTimeout:30000,connectionTimeout:60000,
+ requestIdHeader:false,genReqId:r=>{const h=r.headers['x-request-id'];return typeof h==='string'&&REQ_ID.test(h)?h:randomUUID();}});
+// One line per request: route pattern, path without query string, status and time. Never headers or bodies.
+api.addHook('onResponse',async(r,p)=>{const line={reqId:r.id,method:r.method,route:r.routeOptions?.url,path:r.url.split('?')[0].slice(0,200),status:p.statusCode,ms:Math.round(p.elapsedTime),ip:r.ip,actor:r.actor?.username};if(p.statusCode>=500)log.error(line,'request');else if(r.url!=='/health'&&r.url!=='/ready')log.info(line,'request');});
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const token=r=>r.headers.authorization?.startsWith('Bearer ')?r.headers.authorization.slice(7):'';
 const uuid=s=>typeof s==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
 const {authenticate:admin,owner,write}=await registerAdminAuth(api,db,ADMIN_TOKEN,{mfaRequired:process.env.MFA_REQUIRED!=='false'});
 async function transaction(fn){const c=await db.connect();try{await c.query('BEGIN');const result=await fn(c);await c.query('COMMIT');return result;}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
 const audit=(c,t,actor,a,target)=>c.query('INSERT INTO audit(tenant_id,actor,action,target) VALUES($1,$2,$3,$4)',[t,actor,a,target]);
-api.setErrorHandler((e,r,p)=>p.code(e.statusCode===400?400:e.code==='23503'?404:500).send({error:e.statusCode===400?'invalid_request':e.code==='23503'?'not_found':'request_failed'}));
-api.addHook('onRequest',async(r,p)=>{if(hsts)p.header('Strict-Transport-Security','max-age=31536000; includeSubDomains');p.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff').header('Referrer-Policy','no-referrer');});
-// App API: limit each key (and each IP sending unknown keys) to bursts of 30, refilling at 2 requests a second.
-const appLimit=rateLimiter({capacity:30,refillPerSecond:2});
-api.addHook('onRequest',async(r,p)=>{if(!r.url.startsWith('/v1/'))return;const t=token(r);const res=appLimit(t?'k:'+hash(t):'ip:'+r.ip);if(!res.ok)return p.code(429).header('Retry-After',String(res.retryAfter)).send({error:'rate_limited'});});
+// Client errors from Fastify (bad JSON, body too large, wrong content type) keep their 4xx status; a
+// missing foreign key is not_found; anything else is logged (redacted) and answered with only a request id.
+const CLIENT_ERROR={400:'invalid_request',413:'payload_too_large',415:'unsupported_media_type'};
+api.setErrorHandler((e,r,p)=>{const s=e.statusCode;if(s>=400&&s<500&&s!==401&&s!==403)return p.code(s).send({error:CLIENT_ERROR[s]||'invalid_request'});if(e.code==='23503')return p.code(404).send({error:'not_found'});
+ log.error({reqId:r.id,route:r.routeOptions?.url,err:errorInfo(e)},'unhandled error');return p.code(500).send({error:'request_failed',requestId:r.id});});
+api.addHook('onRequest',async(r,p)=>{if(hsts)p.header('Strict-Transport-Security','max-age=31536000; includeSubDomains');p.header('X-Request-Id',r.id).header('X-Frame-Options','DENY').header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff').header('Referrer-Policy','no-referrer');});
+// App API limits, shared by all instances:
+//  - every address: bursts of 120, 20 a second, whatever key it sends (a flood of made-up keys stays bounded);
+//  - each API client, once its key resolves to an active client: bursts of 30, 2 a second;
+//  - an address sending keys that match no active client: bursts of 30, 2 a second.
+const ipLimit=sharedLimiter(db,{name:'app-ip',capacity:120,refillPerSecond:20}),appLimit=sharedLimiter(db,{name:'app',capacity:30,refillPerSecond:2}),badKeyLimit=sharedLimiter(db,{name:'app-badkey',capacity:30,refillPerSecond:2});
+const limited=(p,res)=>p.code(429).header('Retry-After',String(res.retryAfter)).send({error:'rate_limited'});
+api.addHook('onRequest',async(r,p)=>{if(!r.url.startsWith('/v1/'))return;
+ let res=await ipLimit(r.ip);if(!res.ok)return limited(p,res);
+ const t=token(r),app=t?(await db.query('SELECT id FROM apps WHERE key_hash=$1 AND active',[hash(t)])).rows[0]:null;
+ res=app?await appLimit(app.id):await badKeyLimit(r.ip);if(!res.ok)return limited(p,res);});
 const assets=[['/console','admin.html','text/html; charset=utf-8'],['/console/admin.css','admin.css','text/css; charset=utf-8'],['/console/admin.js','admin.js','text/javascript; charset=utf-8']];
 for(const [path,file,type] of assets)api.get(path,async(r,p)=>p.header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'").type(type).send(await readFile(new URL('./static/'+file,import.meta.url),'utf8')));
 api.get('/',async(r,p)=>p.redirect('/console'));
@@ -143,7 +163,7 @@ api.post('/v1/accounts/:id/submissions',async(r,p)=>{const {id}=r.params;if(!uui
   // Idempotency: the same key with the same payload returns the existing draft; with a different payload it is refused.
   await c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[app.id+'/'+idempotencyKey]);
   const old=(await c.query('SELECT * FROM submissions WHERE tenant_id=$1 AND app_id=$2 AND idempotency_key=$3',[app.tenant_id,app.id,idempotencyKey])).rows[0];
-  if(old)return old.payload_hash===hash&&old.account_id===id&&old.type===type?{existing:old}:'idempotency_conflict';
+  if(old)return old.payload_hash===hash&&old.account_id===id.toLowerCase()&&old.type===type?{existing:old}:'idempotency_conflict';
   if(!(await liveAccount(c,app.tenant_id,id)))return 'not_active';
   const sid=randomUUID();
   const row=(await c.query('INSERT INTO submissions(id,tenant_id,account_id,app_id,type,idempotency_key,payload_ciphertext,payload_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *',[sid,app.tenant_id,id,app.id,type,idempotencyKey,seal(JSON.stringify(v.value),submissionContext(app.tenant_id,sid)),hash])).rows[0];
@@ -163,7 +183,9 @@ api.post('/v1/submissions/:id/cancel',async(r,p)=>{const x=await clientSubmissio
 // Console side. Viewing includes the decrypted payload, which a person must see to approve it.
 api.get('/admin/submissions/:id',{preHandler:admin},async(r,p)=>{const tenantId=r.query?.tenantId;if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});if(!allowed(r.actor,tenantId))return p.code(403).send({error:'forbidden'});
  const sub=(await db.query('SELECT * FROM submissions WHERE tenant_id=$1 AND id=$2',[tenantId,r.params.id])).rows[0];if(!sub)return p.code(404).send({error:'not_found'});
- return {...subView(sub,{payload:true}),appId:sub.app_id,idempotencyKey:sub.idempotency_key,approvedBy:sub.approved_by,approvedAt:sub.approved_at,requestedAt:sub.requested_at};});
+ // The decrypted payload is shown only to people who could approve it (operators and owners), not viewers.
+ const canApprove=allowed(r.actor,tenantId,true);
+ return {...subView(sub,{payload:canApprove}),payloadHidden:!canApprove,appId:sub.app_id,idempotencyKey:sub.idempotency_key,approvedBy:sub.approved_by,approvedAt:sub.approved_at,requestedAt:sub.requested_at};});
 api.post('/admin/submissions/:id/approve',{preHandler:write},async(r,p)=>{const {tenantId,payloadHash:h}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id)||typeof h!=='string'||!HASH.test(h))return p.code(400).send({error:'invalid_request'});
  // A named person, not the shared bootstrap token, approves.
  if(!r.actor.id)return p.code(403).send({error:'named_user_required'});
@@ -234,5 +256,17 @@ api.get('/metrics',async(r,p)=>{const t=process.env.METRICS_TOKEN;if(!t||t.lengt
 api.get('/admin/status',{preHandler:admin},async r=>status(db,r.actor.role==='owner'?null:r.actor.tenant_id));
 
 const dispatcher=process.env.WEBHOOKS_ENABLED==='false'?null:startDispatcher(db);
-for(const sig of ['SIGINT','SIGTERM'])process.once(sig,async()=>{dispatcher?.stop();await api.close().catch(()=>{});await db.end().catch(()=>{});process.exit(0);});
+// Housekeeping, safe to run on every instance: expired sign-in state, idle rate-limit buckets, finished
+// webhook deliveries past WEBHOOK_RETENTION_DAYS (default 30) and workers gone for a day.
+const retentionDays=Math.max(1,Number(process.env.WEBHOOK_RETENTION_DAYS||30));
+async function housekeeping(){
+ const q=async(sql,args)=>(await db.query(sql,args)).rowCount;
+ return {sessions:await q('DELETE FROM console_sessions WHERE expires_at<=now()'),challenges:await q('DELETE FROM console_mfa_challenges WHERE expires_at<=now()'),
+  rateLimits:await q("DELETE FROM rate_limits WHERE at<now()-interval '1 hour'"),
+  webhookDeliveries:await q("DELETE FROM webhook_deliveries WHERE status<>'pending' AND created_at<now()-($1::text||' days')::interval",[String(retentionDays)]),
+  heartbeats:await q("DELETE FROM worker_heartbeats WHERE seen_at<now()-interval '1 day'")};
+}
+const housekeeper=setInterval(()=>housekeeping().then(n=>log.debug({counts:n},'housekeeping'),e=>log.warn({err:errorInfo(e)},'housekeeping failed')),Number(process.env.HOUSEKEEPING_MS||600000));housekeeper.unref();
+for(const sig of ['SIGINT','SIGTERM'])process.once(sig,async()=>{log.info({signal:sig},'shutting down');clearInterval(housekeeper);dispatcher?.stop();await api.close().catch(()=>{});await db.end().catch(()=>{});process.exit(0);});
 await api.listen({host:'0.0.0.0',port:Number(process.env.PORT||3000)});
+log.info({port:Number(process.env.PORT||3000),adapter:portal?.name||'disabled',vaultKey:currentKeyId()},'api started');

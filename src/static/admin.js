@@ -84,7 +84,7 @@ async function openReview(t,id,scroll=true){
  const kv=[['Status',subStatus(x)],['APAD account',acc?.label||x.accountId],['API client',app?.name||x.appId],['Client reference',x.idempotencyKey],['Payload hash',x.payloadHash],['Created',new Date(x.createdAt).toLocaleString()],...(x.requestedAt?[['Requested',new Date(x.requestedAt).toLocaleString()]]:[]),...(x.approvedBy?[['Last approved by',x.approvedBy+', '+new Date(x.approvedAt).toLocaleString()]]:[]),['Attempts',String(x.attempts)],...(x.receipt?[['Portal receipt',Object.values(x.receipt).join(', ')]]:[])];
  $('subdetail').replaceChildren(...kv.flatMap(([k,v])=>{const dd=node('dd');if(v instanceof Node)dd.append(v);else dd.textContent=v;return [node('dt',k),dd];}));
  $('subpayloadtitle').textContent=({submitted:'Payload sent',submitting:'Payload being sent',uncertain:'Payload (whether the portal received it is being checked)',approved:'Payload approved for sending',rejected:'Payload refused by the portal'})[x.status]||'Payload to be sent';
- $('subpayload').textContent=x.payload?JSON.stringify(x.payload,null,2):'(payload deleted)';
+ $('subpayload').textContent=x.payloadHidden?'(shown to operators and owners only)':x.payload?JSON.stringify(x.payload,null,2):'(payload deleted)';
  const approvable=['pending_approval','not_submitted'].includes(x.status),acts=[];let note='';
  if(approvable&&canWrite()){
   if(!me.mfaAvailable)note='Approval needs a named console user. The bootstrap token cannot approve.';

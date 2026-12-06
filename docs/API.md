@@ -1,5 +1,5 @@
 # Foundation API
-Development only. Bind to localhost; put the TLS proxy in front (docs/OPERATIONS.md) and use individual admin identities before deployment.
+Development only. Before any deployment run `NODE_ENV=production npm run preflight` (docs/DEPLOYMENT.md). Bind to localhost; put the TLS proxy in front (docs/OPERATIONS.md) and use individual admin identities before deployment.
 Admin routes use Authorization: Bearer with ADMIN_TOKEN or a console session token.
 - POST /admin/session/login {username,password} returns {token} for users without two-step sign-in, or {mfaRequired:true,challenge}.
 - POST /admin/session/mfa {challenge,code} returns {token}. 401 invalid_code for a wrong or reused code; the challenge expires after five minutes or five wrong codes.
@@ -19,7 +19,8 @@ Admin routes use Authorization: Bearer with ADMIN_TOKEN or a console session tok
 - GET /admin/audit/verify (owners) recomputes the audit hash chain: {ok,checked,unchained,brokenAt,head}.
 App routes use Authorization: Bearer APP_KEY.
 - GET /v1/accounts lists assigned active accounts with a consent record, and their scopes.
-- Each key (or each unknown key) may burst 30 requests, refilling at 2 per second; over that the API returns 429 rate_limited with Retry-After. Limits are per process.
+- Rate limits, shared across instances: each API client may burst 30 requests, refilling at 2 per second; an address sending keys that match no active client shares one such bucket; and every address is limited to bursts of 120 at 20 per second. Over a limit the API returns 429 rate_limited with Retry-After.
+- Every response carries X-Request-Id (a well-formed id sent by the proxy is kept). Unexpected errors return 500 {error:'request_failed',requestId} and are logged under that id; 413 payload_too_large and 415 unsupported_media_type keep their codes.
 - GET /v1/lookups, POST /v1/accounts/:id/lookup {type,input} and GET /v1/jobs/:id run typed lookups through the portal worker (docs/PORTAL.md). With the default PORTAL_ADAPTER=disabled the lookup route returns 503.
 - Submissions (prepare a draft, request it, human approval in the console, reconciliation of uncertain results): see docs/SUBMISSIONS.md. POST /v1/accounts/:id/prepare and /submit are not used and return 503.
 - GET /metrics (Prometheus, off unless METRICS_TOKEN is set; Bearer METRICS_TOKEN). See docs/OPERATIONS.md.

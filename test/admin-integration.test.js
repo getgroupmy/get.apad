@@ -4,9 +4,10 @@ import {spawn} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
 import pg from 'pg';
+import {resetSignInLimits} from './fixtures/limits.js';
 import {codeAt,stepAt} from '../src/totp.js';
 test('console sessions and tenant isolation against PostgreSQL',{skip:!process.env.TEST_DATABASE_URL,timeout:30000},async t=>{
- const db=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL});
+ const db=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL});await resetSignInLimits(db);
  const {readFile}=await import('node:fs/promises');
  await db.query(await readFile(new URL('../db/001.sql',import.meta.url),'utf8'));await db.end();
  const secret=randomBytes(32).toString('hex'),port=31983,base='http://127.0.0.1:'+port;

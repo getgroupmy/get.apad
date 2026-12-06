@@ -5,11 +5,12 @@ import http from 'node:http';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
 import pg from 'pg';
+import {resetSignInLimits} from './fixtures/limits.js';
 import {startFakePortal} from './fixtures/fake-portal.js';
 import {verifySignature} from '../src/webhooks.js';
 
 test('signed webhooks with retries and secret rotation, metrics and status against PostgreSQL',{skip:!process.env.TEST_DATABASE_URL,timeout:90000},async t=>{
- const db=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL});t.after(()=>db.end());
+ const db=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL});t.after(()=>db.end());await resetSignInLimits(db);
  const portal=await startFakePortal();t.after(()=>portal.close());
  // Receiver: answers 500 to the first delivery it sees of each id when failFirst is set.
  const got=[];let failFirst=false;const seen=new Set();

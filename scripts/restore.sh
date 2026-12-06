@@ -5,10 +5,10 @@
 #
 # This REPLACES the gateway's tables in the target database. Restore into an empty database where you can.
 set -euo pipefail
-: "${DATABASE_URL:?DATABASE_URL is required}"
 : "${VAULT_KEY:?VAULT_KEY is required to check the restored data}"
 file="${1:?usage: scripts/restore.sh <file.dump>}"
 dir="$(cd "$(dirname "$0")/.." && pwd)"
+. "$dir/scripts/pg-env.sh"
 if [ -f "$file.sha256" ]; then
   (cd "$(dirname "$file")" && sha256sum --check --quiet "$(basename "$file").sha256")
   echo "Checksum OK"
@@ -19,12 +19,12 @@ fi
 # A dump made by a newer pg_dump than the server may not load (for example PostgreSQL 17+ adds
 # settings 16 does not know). Refuse early with a clear message instead of a half-explained failure.
 dumped="$(pg_restore --list "$file" | sed -n 's/^; *Dumped by pg_dump version: *\([0-9]*\).*/\1/p')"
-server="$(psql "$DATABASE_URL" -Atc "SELECT current_setting('server_version_num')::int/10000")"
+server="$(psql "$PGURL" -Atc "SELECT current_setting('server_version_num')::int/10000")"
 if [ -n "$dumped" ] && [ "$dumped" -gt "$server" ]; then
   echo "This dump was made by pg_dump $dumped; the target server is PostgreSQL $server. Use pg_dump $server (or a server of version $dumped or later)." >&2
   exit 1
 fi
-pg_restore --clean --if-exists --no-owner --no-privileges --single-transaction --dbname="$DATABASE_URL" "$file"
+pg_restore --clean --if-exists --no-owner --no-privileges --single-transaction --dbname="$PGURL" "$file"
 echo "Restored $file"
 args=()
 if [ -s "$file.audit-head" ]; then args=(--expect-head "$(cat "$file.audit-head")"); fi
