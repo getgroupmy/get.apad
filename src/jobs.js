@@ -77,9 +77,3 @@ export async function expireLeases(db){
   await c.query('COMMIT');return q.rowCount;
  }catch(e){await c.query('ROLLBACK').catch(()=>{});throw e;}finally{c.release();}
 }
-
-// Lookup inputs and results are kept only for a limited time after the job finishes.
-export async function purgeResults(db,hours=Number(process.env.JOB_RESULT_TTL_HOURS||24)){
- const q=await db.query("UPDATE jobs SET input_ciphertext=NULL,output_ciphertext=NULL WHERE (input_ciphertext IS NOT NULL OR output_ciphertext IS NOT NULL) AND finished_at IS NOT NULL AND finished_at<=now()-make_interval(secs=>$1)",[hours*3600]);
- return q.rowCount;
-}

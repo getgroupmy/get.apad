@@ -71,11 +71,16 @@ cannot send a submission twice.
   - `GET /admin/submissions/:id?tenantId=` returns the submission with its decrypted payload;
   - `POST /admin/submissions/:id/approve`, `/decline`, `/reconcile`.
   - Approve errors: 403 `named_user_required`; 503 `submissions_disabled`; 429 `queue_full`;
-    409 `hash_mismatch`, `invalid_state`, `client_not_permitted`, `no_session` or `needs_reauth`.
+    409 `hash_mismatch`, `invalid_state`, `content_purged`, `client_not_permitted`, `no_session` or `needs_reauth`.
 
 Audited: `submission.create` (with hash), `submission.request`, `submission.cancel`,
 `submission.approve` (approver and hash), `submission.decline`, `submission.reconcile`.
 Revoking an account cancels its drafts and pending requests, and marks approved-but-unsent ones `not_submitted`.
+
+Payloads and receipts are removed after the organisation's retention period once a submission is final
+(default 90 days; docs/RETENTION.md). The record, status, hash and approvals stay, and the client sees
+`contentPurged: true`. A `not_submitted` submission whose payload is gone cannot be approved again
+(`content_purged`).
 
 ## Writing a real submission type (later)
 A type supplies `payload` and `receipt` schemas, `submit(page, payload, {reference})` and

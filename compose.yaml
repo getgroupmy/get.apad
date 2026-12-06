@@ -29,6 +29,10 @@ services:
       PUBLIC_URL: ${PUBLIC_URL:-}
       TRUST_PROXY: ${TRUST_PROXY:-false}
       METRICS_TOKEN: ${METRICS_TOKEN:-}
+      # Retention defaults; each organisation can change its own in the console (docs/RETENTION.md).
+      JOB_RESULT_TTL_HOURS: ${JOB_RESULT_TTL_HOURS:-24}
+      SUBMISSION_RETENTION_DAYS: ${SUBMISSION_RETENTION_DAYS:-90}
+      BATCH_RETENTION_DAYS: ${BATCH_RETENTION_DAYS:-90}
       WEBHOOK_RETENTION_DAYS: ${WEBHOOK_RETENTION_DAYS:-30}
       USAGE_TIMEZONE: ${USAGE_TIMEZONE:-UTC}
     ports:
@@ -53,7 +57,6 @@ services:
       FIXTURE_PORTAL_URL: ${FIXTURE_PORTAL_URL:-}
       VAULT_PREVIOUS_KEYS: ${VAULT_PREVIOUS_KEYS:-}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
-      JOB_RESULT_TTL_HOURS: ${JOB_RESULT_TTL_HOURS:-24}
     depends_on:
       api:
         condition: service_started

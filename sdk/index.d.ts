@@ -19,6 +19,8 @@ export type SubmissionStatus = 'draft' | 'pending_approval' | 'approved' | 'subm
 export interface Submission {
   id: string; accountId: string; type: string; status: SubmissionStatus; payloadHash: string; attempts: number;
   error: string | null; createdAt: string; updatedAt: string; receipt: Record<string, unknown> | null;
+  /** The payload and receipt were removed under the retention policy or an erasure request. */
+  contentPurged: boolean;
 }
 export interface WebhookEvent<T = Record<string, unknown>> {
   id: string; event: 'submission.updated' | 'lookup.finished' | 'batch.finished' | 'webhook.test'; createdAt: string; data: T;

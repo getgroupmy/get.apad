@@ -15,6 +15,7 @@ Admin routes use Authorization: Bearer with ADMIN_TOKEN or a console session tok
 - PUT /admin/grants {tenantId,accountId,appId,permissions:["lookup","prepare","submit"],active:true} (409 not_active for a revoked account or client, or an account without consent)
 - PUT /admin/grants/batch {tenantId,changes:[{accountId,appId,permissions}]} applies up to 500 changes in one transaction; empty permissions end an assignment. Any invalid change rejects the whole batch (400 invalid_grant, 404 not_found outside the tenant, 409 not_active for new access to a revoked or unconsented account or a revoked client).
 - Webhooks: PUT /admin/apps/:id/webhook {tenantId,url}, POST …/webhook/rotate, …/webhook/test, …/webhook/remove {tenantId}, GET …/webhook?tenantId=. See docs/WEBHOOKS.md.
+- Data retention: GET /admin/retention?tenantId, PUT /admin/retention {tenantId,jobDataHours?,submissionContentDays?,batchDays?,webhookDays?} (null = gateway default), POST /admin/retention/run {tenantId}. Erasure of a revoked account: POST /admin/accounts/:id/erase {tenantId,reference} (409 not_revoked, already_erased, work_in_progress). See docs/RETENTION.md.
 - Bulk lookups: GET /admin/batches?tenantId (progress only, no inputs or results) and POST /admin/batches/:id/cancel {tenantId} (operators). See docs/BATCHES.md.
 - Usage and quotas: GET /admin/quotas, PUT /admin/quotas, GET /admin/usage, GET /admin/usage.csv. See docs/USAGE.md.
 - GET /admin/status: worker, queue, submissions waiting, webhook failures; owners also see the vault key id and values left on old keys.
