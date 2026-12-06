@@ -30,6 +30,7 @@ services:
       TRUST_PROXY: ${TRUST_PROXY:-false}
       METRICS_TOKEN: ${METRICS_TOKEN:-}
       WEBHOOK_RETENTION_DAYS: ${WEBHOOK_RETENTION_DAYS:-30}
+      USAGE_TIMEZONE: ${USAGE_TIMEZONE:-UTC}
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:

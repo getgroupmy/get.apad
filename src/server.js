@@ -19,6 +19,7 @@ import {parseWebhookUrl,newSecret,sealSecret,startDispatcher} from './webhooks.j
 import {metrics,status} from './monitoring.js';
 import {enforceConfig} from './config.js';
 import {createLogger,errorInfo} from './log.js';
+import {ALL,KINDS,QuotaExceeded,countUsage,clientUsage,checkTimezone,currentPeriod,scopeOf,timezone} from './usage.js';
 const log=createLogger('api');
 // Refuses unsafe settings (always for weak secrets; with NODE_ENV=production for everything in scripts/preflight.js).
 try{for(const w of enforceConfig(process.env,{role:'api'}))log.warn({check:'config'},w);}catch(e){log.fatal(e.message);process.exit(1);}
@@ -29,6 +30,8 @@ const db=new pg.Pool({connectionString:DATABASE_URL});
 const portal=loadAdapter();
 // Apply db/*.sql in order. Every file is idempotent; the advisory lock stops two instances migrating at once.
 {const dir=new URL('../db/',import.meta.url),c=await db.connect();try{await c.query('SELECT pg_advisory_lock(hashtext($1))',['getapad_migrate']);for(const f of (await readdir(dir)).filter(f=>f.endsWith('.sql')).sort())await c.query(await readFile(new URL(f,dir),'utf8'));}finally{await c.query('SELECT pg_advisory_unlock(hashtext($1))',['getapad_migrate']);c.release();}}
+// Usage months follow USAGE_TIMEZONE (default UTC); an unknown zone stops start-up.
+try{await checkTimezone(db);}catch{log.fatal({timezone:timezone()},'USAGE_TIMEZONE is not a time zone PostgreSQL knows');process.exit(1);}
 // Behind a TLS proxy (compose profile "tls"), TRUST_PROXY makes request.ip the client's address, which
 // the per-IP throttles depend on. Values: true (trust any), a hop count, or comma-separated proxy addresses.
 const trustProxy=(v=>!v||v==='false'?false:v==='true'?true:/^\d+$/.test(v)?Number(v):v.split(',').map(x=>x.trim()))(process.env.TRUST_PROXY);
@@ -121,8 +124,11 @@ api.post('/v1/accounts/:id/lookup',async(r,p)=>{const {id}=r.params;if(!uuid(id)
  const out=await transaction(async c=>{if(!(await liveAccount(c,app.tenant_id,id)))return 'not_active';const sess=(await c.query('SELECT status FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2',[app.tenant_id,id])).rows[0];if(!sess)return 'no_session';if(sess.status==='needs_reauth')return 'needs_reauth';
   const jobId=await enqueue(c,{tenantId:app.tenant_id,accountId:id,appId:app.id,kind:'lookup',requestedBy:'app:'+app.id,lookup:type,input:v.value});if(!jobId)return 'queue_full';
   // The audit names the client, account and lookup type, never the input.
-  await audit(c,app.tenant_id,'app:'+app.id,'lookup.request',id+' '+type);return {jobId,status:'queued'};});
- if(typeof out==='string')return p.code(out==='queue_full'?429:409).send({error:out});return p.code(202).send(out);});
+  await audit(c,app.tenant_id,'app:'+app.id,'lookup.request',id+' '+type);
+  // Counted last: over quota, everything above rolls back.
+  return {jobId,status:'queued',usage:await countUsage(c,{tenantId:app.tenant_id,appId:app.id,accountId:id.toLowerCase(),kind:'lookup'})};}).catch(e=>e instanceof QuotaExceeded?e:Promise.reject(e));
+ if(out instanceof QuotaExceeded)return quotaRefused(p,app,id,out);
+ if(typeof out==='string')return p.code(out==='queue_full'?429:409).send({error:out});quotaHeaders(p,out.usage);return p.code(202).send({jobId:out.jobId,status:out.status});});
 api.get('/v1/jobs/:id',async(r,p)=>{if(!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});
  const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});
  const job=(await db.query('SELECT id,tenant_id,account_id,kind,lookup,status,error,output_ciphertext,created_at,finished_at FROM jobs WHERE id=$1 AND tenant_id=$2 AND app_id=$3',[r.params.id,app.tenant_id,app.id])).rows[0];
@@ -135,6 +141,55 @@ api.get('/v1/jobs/:id',async(r,p)=>{if(!uuid(r.params.id))return p.code(400).sen
 const openapi=JSON.parse(await readFile(new URL('../docs/openapi.json',import.meta.url),'utf8'));
 if(String(process.env.PUBLIC_URL||'').startsWith('https://'))openapi.servers=[{url:process.env.PUBLIC_URL.replace(/\/$/,'')}];
 api.get('/v1/openapi.json',async(r,p)=>p.header('Cache-Control','public, max-age=300').send(openapi));
+// ---- Usage and quotas (db/008.sql, src/usage.js). ----
+// Headroom under the quotas that applied to an accepted request, when any did.
+function quotaHeaders(p,u){if(u?.remaining!==null&&u?.remaining!==undefined)p.header('X-GetApad-Quota-Remaining',String(u.remaining)).header('X-GetApad-Quota-Reset',new Date(u.resetsAt).toISOString());}
+// Over quota: nothing was queued or counted. The refusal is audited outside the rolled-back transaction.
+async function quotaRefused(p,app,accountId,e){const {kind,scope,limit,resetsAt}=e.info;
+ await audit(db,app.tenant_id,'app:'+app.id,kind+'.quota_exceeded',`${accountId} ${scope} ${limit}`).catch(err=>log.error({err:errorInfo(err)},'audit failed'));
+ return p.code(429).header('Retry-After',String(Math.max(1,Math.ceil((new Date(resetsAt)-Date.now())/1000)))).send({error:'quota_exceeded',kind,scope,limit,resetsAt:new Date(resetsAt).toISOString()});}
+api.get('/v1/usage',async(r,p)=>{const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});
+ const accounts=(await db.query('SELECT g.account_id FROM grants g JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id WHERE g.tenant_id=$1 AND g.app_id=$2 AND g.active AND a.active AND a.consent_at IS NOT NULL ORDER BY a.label,a.id',[app.tenant_id,app.id])).rows.map(x=>x.account_id);
+ const u=await clientUsage(db,{tenantId:app.tenant_id,appId:app.id,accountIds:accounts});return {...u,resetsAt:new Date(u.resetsAt).toISOString()};});
+const MONTH=/^(\d{4})-(0[1-9]|1[0-2])$/;
+const tenantQuery=(r,p)=>{const t=r.query?.tenantId;if(!uuid(t)){p.code(400).send({error:'invalid_request'});return null;}if(!allowed(r.actor,t)){p.code(403).send({error:'forbidden'});return null;}return t;};
+const quotaView=q=>({kind:q.kind,scope:scopeOf(q.app_id,q.account_id),appId:q.app_id===ALL?null:q.app_id,accountId:q.account_id===ALL?null:q.account_id,monthlyLimit:q.monthly_limit,updatedBy:q.updated_by,updatedAt:q.updated_at});
+api.get('/admin/quotas',{preHandler:admin},async(r,p)=>{const t=tenantQuery(r,p);if(!t)return;return (await db.query('SELECT * FROM quotas WHERE tenant_id=$1 ORDER BY kind,app_id,account_id',[t])).rows.map(quotaView);});
+// Sets (monthlyLimit: whole number) or removes (monthlyLimit: null) one quota. appId and accountId are
+// optional: leave out appId for all clients, accountId for all accounts, both for the whole organisation.
+api.put('/admin/quotas',{preHandler:write},async(r,p)=>{const {tenantId,kind,appId=null,accountId=null,monthlyLimit}=r.body||{};
+ if(!uuid(tenantId)||!KINDS.includes(kind)||(appId!==null&&!uuid(appId))||(accountId!==null&&!uuid(accountId))||!(monthlyLimit===null||(Number.isSafeInteger(monthlyLimit)&&monthlyLimit>=0&&monthlyLimit<=10000000)))return p.code(400).send({error:'invalid_quota'});
+ const a=appId?appId.toLowerCase():ALL,b=accountId?accountId.toLowerCase():ALL;
+ const out=await transaction(async c=>{
+  if(appId&&!(await c.query('SELECT 1 FROM apps WHERE tenant_id=$1 AND id=$2',[tenantId,a])).rowCount)return null;
+  if(accountId&&!(await c.query('SELECT 1 FROM accounts WHERE tenant_id=$1 AND id=$2',[tenantId,b])).rowCount)return null;
+  const q=monthlyLimit===null?(await c.query('DELETE FROM quotas WHERE tenant_id=$1 AND kind=$2 AND app_id=$3 AND account_id=$4 RETURNING *',[tenantId,kind,a,b])).rows[0]
+   :(await c.query('INSERT INTO quotas(tenant_id,kind,app_id,account_id,monthly_limit,updated_by) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (tenant_id,kind,app_id,account_id) DO UPDATE SET monthly_limit=EXCLUDED.monthly_limit,updated_by=EXCLUDED.updated_by,updated_at=now() RETURNING *',[tenantId,kind,a,b,monthlyLimit,r.actor.username])).rows[0];
+  await audit(c,tenantId,r.actor.username,monthlyLimit===null?'quota.remove':'quota.set',`${kind} ${scopeOf(a,b)} app=${appId||'*'} account=${accountId||'*'} limit=${monthlyLimit??'none'}`);
+  return {quota:q?quotaView(q):null};});
+ if(!out)return p.code(404).send({error:'not_found'});return out;});
+// Usage for one month (default: the current one): counts per client and account, totals, and quotas with what is used.
+api.get('/admin/usage',{preHandler:admin},async(r,p)=>{const t=tenantQuery(r,p);if(!t)return;
+ const cur=await currentPeriod(db);const month=r.query.month??cur.period;if(!MONTH.test(month))return p.code(400).send({error:'invalid_request'});
+ const rows=(await db.query("SELECT kind,app_id,account_id,count FROM usage_counts WHERE tenant_id=$1 AND period=to_date($2,'YYYY-MM') ORDER BY kind,app_id,account_id",[t,month])).rows;
+ const at=(kind,a,b)=>rows.find(x=>x.kind===kind&&x.app_id===a&&x.account_id===b)?.count||0;
+ const quotas=(await db.query('SELECT * FROM quotas WHERE tenant_id=$1 ORDER BY kind,app_id,account_id',[t])).rows.map(q=>({...quotaView(q),used:at(q.kind,q.app_id,q.account_id)}));
+ return {month,timezone:timezone(),current:month===cur.period,resetsAt:month===cur.period?new Date(cur.resetsAt).toISOString():null,
+  totals:Object.fromEntries(KINDS.map(k=>[k,at(k,ALL,ALL)])),
+  rows:rows.filter(x=>x.app_id!==ALL&&x.account_id!==ALL).map(x=>({kind:x.kind,appId:x.app_id,accountId:x.account_id,count:x.count})),
+  quotas:month===cur.period?quotas:[]};});
+// CSV for billing and audits: one line per month, client, account and kind, with names as they are now.
+const csvCell=v=>{let s=v===null||v===undefined?'':String(v);if(/^[=+\-@\t\r]/.test(s))s="'"+s;return /[",\r\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;};
+api.get('/admin/usage.csv',{preHandler:admin},async(r,p)=>{const t=tenantQuery(r,p);if(!t)return;
+ const cur=(await currentPeriod(db)).period,from=r.query.from??cur,to=r.query.to??from;
+ if(!MONTH.test(from)||!MONTH.test(to)||from>to)return p.code(400).send({error:'invalid_request'});
+ const [fy,fm]=from.split('-').map(Number),[ty,tm]=to.split('-').map(Number);if((ty-fy)*12+tm-fm>=36)return p.code(400).send({error:'range_too_long'});
+ const rows=(await db.query(`SELECT to_char(u.period,'YYYY-MM') AS month,te.name AS tenant,u.app_id,s.name AS app,u.account_id,a.label AS account,u.kind,u.count
+  FROM usage_counts u JOIN tenants te ON te.id=u.tenant_id LEFT JOIN apps s ON s.tenant_id=u.tenant_id AND s.id=u.app_id LEFT JOIN accounts a ON a.tenant_id=u.tenant_id AND a.id=u.account_id
+  WHERE u.tenant_id=$1 AND u.period BETWEEN to_date($2,'YYYY-MM') AND to_date($3,'YYYY-MM') AND u.app_id<>$4 AND u.account_id<>$4 ORDER BY u.period,s.name,u.app_id,a.label,u.account_id,u.kind`,[t,from,to,ALL])).rows;
+ await audit(db,t,r.actor.username,'usage.export',`${from}..${to}`);
+ const lines=[['month','organisation','client_id','client','account_id','account','kind','count'],...rows.map(x=>[x.month,x.tenant,x.app_id,x.app,x.account_id,x.account,x.kind,x.count])].map(l=>l.map(csvCell).join(','));
+ return p.header('Content-Type','text/csv; charset=utf-8').header('Content-Disposition',`attachment; filename="usage-${from}-to-${to}.csv"`).send(lines.join('\r\n')+'\r\n');});
 // Submissions. An API client prepares a draft (prepare scope) and asks for it to be sent (submit scope);
 // only a named console user can approve it, for the exact payload hash they saw. Nothing is ever
 // resent automatically: see db/005.sql for the life cycle and src/worker.js for execution.
@@ -177,8 +232,11 @@ api.get('/v1/submissions/:id',async(r,p)=>{const x=await clientSubmission(r,p,['
 api.post('/v1/submissions/:id/request',async(r,p)=>{const x=await clientSubmission(r,p,['submit']);if(!x)return;
  const {payloadHash:h}=r.body||{};if(typeof h!=='string'||!HASH.test(h))return p.code(400).send({error:'invalid_request'});
  if(h!==x.sub.payload_hash)return p.code(409).send({error:'hash_mismatch'});
- const row=await transaction(async c=>{const q=await c.query("UPDATE submissions SET status='pending_approval',requested_at=now(),updated_at=now() WHERE id=$1 AND status='draft' RETURNING *",[x.sub.id]);if(q.rowCount)await audit(c,x.app.tenant_id,'app:'+x.app.id,'submission.request',x.sub.id);return q.rows[0];});
- return row?subView(row):p.code(409).send({error:'invalid_state',status:x.sub.status});});
+ // A submission counts when it is requested (drafts are free); over quota it stays a draft.
+ const out=await transaction(async c=>{const q=await c.query("UPDATE submissions SET status='pending_approval',requested_at=now(),updated_at=now() WHERE id=$1 AND status='draft' RETURNING *",[x.sub.id]);if(!q.rowCount)return null;await audit(c,x.app.tenant_id,'app:'+x.app.id,'submission.request',x.sub.id);
+  return {row:q.rows[0],usage:await countUsage(c,{tenantId:x.app.tenant_id,appId:x.app.id,accountId:x.sub.account_id,kind:'submission'})};}).catch(e=>e instanceof QuotaExceeded?e:Promise.reject(e));
+ if(out instanceof QuotaExceeded)return quotaRefused(p,x.app,x.sub.account_id,out);
+ if(!out)return p.code(409).send({error:'invalid_state',status:x.sub.status});quotaHeaders(p,out.usage);return subView(out.row);});
 api.post('/v1/submissions/:id/cancel',async(r,p)=>{const x=await clientSubmission(r,p,['prepare','submit']);if(!x)return;
  const row=await transaction(async c=>{const q=await c.query("UPDATE submissions SET status='cancelled',error='cancelled_by_client',updated_at=now() WHERE id=$1 AND status IN ('draft','pending_approval') RETURNING *",[x.sub.id]);if(q.rowCount)await audit(c,x.app.tenant_id,'app:'+x.app.id,'submission.cancel',x.sub.id);return q.rows[0];});
  return row?subView(row):p.code(409).send({error:'invalid_state',status:x.sub.status});});

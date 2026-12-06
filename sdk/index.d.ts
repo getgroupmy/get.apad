@@ -24,8 +24,13 @@ export interface WebhookEvent<T = Record<string, unknown>> {
   id: string; event: 'submission.updated' | 'lookup.finished' | 'webhook.test'; createdAt: string; data: T;
 }
 
+export interface KindUsage { used: number; remaining: number | null }
+export interface Usage { period: string; timezone: string; resetsAt: string; lookup: KindUsage; submission: KindUsage; accounts: Array<{ accountId: string; lookup: KindUsage; submission: KindUsage }> }
+
 export declare class GetApadError extends Error {
   status: number; code: string; fields?: string[]; currentStatus?: string; requestId?: string; retryAfter?: number;
+  /** Set with quota_exceeded. */
+  quota?: { kind: 'lookup' | 'submission'; scope: 'grant' | 'app' | 'account' | 'tenant'; limit: number; resetsAt: string };
 }
 export declare const JOB_FINAL: readonly JobStatus[];
 export declare const SUBMISSION_FINAL: readonly SubmissionStatus[];
@@ -33,6 +38,7 @@ export declare const SUBMISSION_FINAL: readonly SubmissionStatus[];
 export declare class GetApadClient {
   constructor(options: { baseUrl: string; apiKey: string; fetch?: typeof fetch; maxRetries?: number; timeoutMs?: number });
   listAccounts(): Promise<Account[]>;
+  getUsage(): Promise<Usage>;
   listLookups(): Promise<LookupType[]>;
   lookup(accountId: string, type: string, input: Record<string, unknown>): Promise<{ jobId: string; status: 'queued' }>;
   getJob(jobId: string): Promise<Job>;

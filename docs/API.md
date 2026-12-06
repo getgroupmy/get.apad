@@ -15,6 +15,7 @@ Admin routes use Authorization: Bearer with ADMIN_TOKEN or a console session tok
 - PUT /admin/grants {tenantId,accountId,appId,permissions:["lookup","prepare","submit"],active:true} (409 not_active for a revoked account or client, or an account without consent)
 - PUT /admin/grants/batch {tenantId,changes:[{accountId,appId,permissions}]} applies up to 500 changes in one transaction; empty permissions end an assignment. Any invalid change rejects the whole batch (400 invalid_grant, 404 not_found outside the tenant, 409 not_active for new access to a revoked or unconsented account or a revoked client).
 - Webhooks: PUT /admin/apps/:id/webhook {tenantId,url}, POST …/webhook/rotate, …/webhook/test, …/webhook/remove {tenantId}, GET …/webhook?tenantId=. See docs/WEBHOOKS.md.
+- Usage and quotas: GET /admin/quotas, PUT /admin/quotas, GET /admin/usage, GET /admin/usage.csv. See docs/USAGE.md.
 - GET /admin/status: worker, queue, submissions waiting, webhook failures; owners also see the vault key id and values left on old keys.
 - GET /admin/audit/verify (owners) recomputes the audit hash chain: {ok,checked,unchained,brokenAt,head}.
 App routes use Authorization: Bearer APP_KEY. The full description is docs/openapi.json, also served at GET /v1/openapi.json; a JavaScript client is in sdk/ (sdk/README.md). Vehicle data by plate number uses the plate lookup convention in docs/PORTAL.md.
@@ -22,6 +23,7 @@ App routes use Authorization: Bearer APP_KEY. The full description is docs/opena
 - Rate limits, shared across instances: each API client may burst 30 requests, refilling at 2 per second; an address sending keys that match no active client shares one such bucket; and every address is limited to bursts of 120 at 20 per second. Over a limit the API returns 429 rate_limited with Retry-After.
 - Every response carries X-Request-Id (a well-formed id sent by the proxy is kept). Unexpected errors return 500 {error:'request_failed',requestId} and are logged under that id; 413 payload_too_large and 415 unsupported_media_type keep their codes.
 - GET /v1/lookups, POST /v1/accounts/:id/lookup {type,input} and GET /v1/jobs/:id run typed lookups through the portal worker (docs/PORTAL.md). With the default PORTAL_ADAPTER=disabled the lookup route returns 503.
+- GET /v1/usage: this client's lookups and submission requests this month, and the headroom left under the quotas that apply. Over a monthly quota, lookups and submission requests return 429 quota_exceeded (docs/USAGE.md).
 - Submissions (prepare a draft, request it, human approval in the console, reconciliation of uncertain results): see docs/SUBMISSIONS.md.
 - GET /metrics (Prometheus, off unless METRICS_TOKEN is set; Bearer METRICS_TOKEN). See docs/OPERATIONS.md.
 - GET /health reports process health only. GET /ready also checks the database (503 when unreachable); neither checks the APAD portal.

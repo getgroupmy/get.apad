@@ -66,6 +66,17 @@ Nothing reaches the portal until a person approves. `uncertain` is not a final s
 gateway is still checking whether the portal received the submission. The gateway never retries a
 submission blindly, and you should not either: to repeat a request, reuse the same idempotency key.
 
+## Usage and quotas
+
+```js
+const u = await apad.getUsage();   // {period, resetsAt, lookup: {used, remaining}, submission: {...}, accounts: [...]}
+```
+
+`remaining` is the headroom left this month under the tightest quota that applies, or `null` when no
+quota applies. Over a quota, lookups and submission requests fail with `quota_exceeded`, and
+`error.quota` holds `{kind, scope, limit, resetsAt}`. The client does not retry these. A refused
+submission stays a draft. See docs/USAGE.md.
+
 ## Retries
 
 The client retries only `429 rate_limited`, waiting as long as `Retry-After` asks (at most 30 s,
