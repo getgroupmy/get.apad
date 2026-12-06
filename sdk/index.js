@@ -138,6 +138,12 @@ export class GetApadClient{
   if(draft.status!=='draft')return draft;
   return this.requestSubmission(draft.id,draft.payloadHash);
  }
+ /** True when the key is a sandbox key (sbx_…): its work runs against a simulated portal (docs/SANDBOX.md). */
+ get sandbox(){return this.apiKey.startsWith('sbx_');}
+ /** Sandbox only: approves this client's own submission, as an operator would in a live organisation. */
+ sandboxApprove(id,hash){return this.request('POST',`/v1/sandbox/submissions/${enc(id)}/approve`,{payloadHash:hash});}
+ /** Sandbox only: signs the test account in again, as a person would after a sign-in is needed. */
+ sandboxSignIn(accountId){return this.request('POST',`/v1/sandbox/accounts/${enc(accountId)}/sign-in`,{});}
  /**
   * Polls until the submission reaches a final status. 'uncertain' is not final: the gateway is checking
   * the portal, and never resends. Approval waits on a person, so allow a long timeout or use webhooks.

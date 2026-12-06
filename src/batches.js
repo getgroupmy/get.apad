@@ -90,8 +90,10 @@ async function feedOne(c,id,adapter){
 }
 
 /** Queues what it can of every running batch. Called by the worker on each loop. Returns batches looked at. */
-export async function feedBatches(db,adapter,{limit=50}={}){
- const ids=(await db.query("SELECT id FROM batches WHERE status='running' ORDER BY created_at LIMIT $1",[limit])).rows;
+// sandbox: as for claim(); the worker feeds live organisations' batches, the sandbox runner the others.
+export async function feedBatches(db,adapter,{limit=50,sandbox}={}){
+ if(typeof sandbox!=='boolean')throw Error('feedBatches needs sandbox: true or false');
+ const ids=(await db.query("SELECT b.id FROM batches b JOIN tenants t ON t.id=b.tenant_id WHERE b.status='running' AND t.sandbox=$2 ORDER BY b.created_at LIMIT $1",[limit,sandbox])).rows;
  for(const {id} of ids){
   const c=await db.connect();
   try{await c.query('BEGIN');await feedOne(c,id,adapter);await c.query('COMMIT');}

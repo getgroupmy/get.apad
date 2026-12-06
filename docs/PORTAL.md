@@ -84,6 +84,9 @@ on an unapproved address, fails the job with `navigation_blocked`.
 `docker compose --profile worker up` (image from `Dockerfile.worker`, whose Playwright version must
 match `package.json`). SIGTERM lets running jobs finish.
 
+The worker takes only live organisations' jobs and bulk lookups. Sandbox organisations' work is run by
+the API against a simulated portal and never reaches the worker (docs/SANDBOX.md).
+
 ## Routes
 - GET /admin/portal: `{adapter, baseUrl, loginUrl, origins}`, or `{adapter:"disabled", origins:[]}`.
 - PUT /admin/accounts/:id/session {tenantId,storageState} (write): stores the session, filtered to approved

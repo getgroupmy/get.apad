@@ -35,6 +35,8 @@ services:
       BATCH_RETENTION_DAYS: ${BATCH_RETENTION_DAYS:-90}
       WEBHOOK_RETENTION_DAYS: ${WEBHOOK_RETENTION_DAYS:-30}
       USAGE_TIMEZONE: ${USAGE_TIMEZONE:-UTC}
+      # Sandbox organisations (docs/SANDBOX.md).
+      SANDBOX_ENABLED: ${SANDBOX_ENABLED:-true}
       # Status checks and alert notices (docs/ALERTS.md).
       ALERTS_ENABLED: ${ALERTS_ENABLED:-true}
       ALERTS_INTERVAL_MS: ${ALERTS_INTERVAL_MS:-60000}

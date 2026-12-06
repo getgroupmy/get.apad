@@ -111,7 +111,7 @@ test('draft, approval, submission, uncertain outcomes and reconciliation against
 
  // A worker lost mid-submission: the outcome is unknown, so the submission is uncertain and only reconciled.
  const lose=async name=>{const s=await draft({payload:{...payload,applicant:name}});await ask(s.id);await approve(s.id,s.payloadHash);return s;};
- const mid=await lose('Dan Ho');const job=await claim(db,'crashed');assert.equal(job.submission_id,mid.id);
+ const mid=await lose('Dan Ho');const job=await claim(db,'crashed',{sandbox:false});assert.equal(job.submission_id,mid.id);
  await db.query("UPDATE submissions SET status='submitting' WHERE id=$1",[mid.id]);await db.query("UPDATE jobs SET lease_until=now()-interval '1 second' WHERE id=$1",[job.id]);
  await expireLeases(db);
  assert.equal((await req(`/v1/submissions/${mid.id}`,{key:client.key})).status,'uncertain');
@@ -120,7 +120,7 @@ test('draft, approval, submission, uncertain outcomes and reconciliation against
  // (Cancel that reconciliation so the next claim picks the next scenario's job.)
  await db.query("UPDATE jobs SET status='cancelled',finished_at=now() WHERE submission_id=$1 AND status='queued'",[mid.id]);
  // Lost before it reached the portal: certainly not sent.
- const early=await lose('Eve Lim');const job2=await claim(db,'crashed');assert.equal(job2.submission_id,early.id);
+ const early=await lose('Eve Lim');const job2=await claim(db,'crashed',{sandbox:false});assert.equal(job2.submission_id,early.id);
  await db.query("UPDATE jobs SET lease_until=now()-interval '1 second' WHERE id=$1",[job2.id]);await expireLeases(db);
  const e=await req(`/v1/submissions/${early.id}`,{key:client.key});assert.equal(e.status,'not_submitted');assert.equal(e.error,'worker_lost_before_submit');
 

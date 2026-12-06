@@ -81,6 +81,8 @@ function fixtureAdapter(baseUrl){
      startDate:{type:'date',description:'Start date'},
     },
     receipt:{receiptNumber:{type:'string',pattern:/^APP-\d{5}$/,maxLength:9}},
+    // What the sandbox (src/sandbox.js) returns as the receipt, from the submission id.
+    sandboxReceipt:id=>({receiptNumber:'APP-'+String(parseInt(id.replace(/-/g,'').slice(0,8),16)%100000).padStart(5,'0')}),
     async submit(page,payload,{reference}){
      await page.goto(base.origin+'/applications/new',{waitUntil:'domcontentloaded'});
      // Not signed in: the form was never reached, so nothing can have been sent.
@@ -113,6 +115,10 @@ export function loadAdapter(name=process.env.PORTAL_ADAPTER||'disabled',config={
  if(name==='fixture'){if(!config.baseUrl)throw Error('FIXTURE_PORTAL_URL is required for the fixture adapter');return fixtureAdapter(config.baseUrl);}
  throw Error('Unknown PORTAL_ADAPTER: '+name+'. No adapter for the live APAD portal exists yet.');
 }
+
+// The fixture adapter's lookup and submission types, for the sandbox when no adapter is enabled. Never
+// used to reach anything: the base address is a closed loopback port.
+export const fixtureCatalog=()=>{const a=fixtureAdapter('http://127.0.0.1:9');return {lookups:a.lookups,submissions:a.submissions};};
 
 // What the console and the re-authentication helper may know: no secrets.
 export const describe=a=>a?{adapter:a.name,baseUrl:a.baseUrl,loginUrl:a.loginUrl,origins:[...a.origins],lookups:Object.keys(a.lookups||{}),submissions:Object.keys(a.submissions||{})}:{adapter:'disabled',origins:[],lookups:[],submissions:[]};

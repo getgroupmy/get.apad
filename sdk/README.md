@@ -117,6 +117,20 @@ is checked again. Each delivery has an id (`event.id`, also in `X-GetApad-Delive
 may send it more than once, so ignore repeats. `examples/webhook-receiver.js` does all of this and can
 be used as a starting point.
 
+## Sandbox
+A sandbox key (`sbx_…`, from a sandbox organisation) works exactly like a live key, against a simulated
+portal: nothing reaches APAD. `apad.sandbox` is true for one, and responses carry `X-GetApad-Sandbox: true`.
+Special input values act out what the portal can do (`SBX404` not found, `SBX401` sign-in needed,
+`SBX500` portal error; payload text `sbxreject`, `sbxuncertain`, `sbxlost`), see docs/SANDBOX.md.
+Two shortcuts exist only for sandbox keys:
+
+```js
+const s=await apad.prepareAndRequest(accountId,{type:'fixture.application',idempotencyKey:'t-1',payload});
+await apad.sandboxApprove(s.id,s.payloadHash);   // what an operator does in the console
+await apad.waitForSubmission(s.id,{intervalMs:500});
+await apad.sandboxSignIn(accountId);             // after SBX401
+```
+
 ## Examples
 
 - `examples/client-demo.js`: command-line tour (accounts, lookups, a plate lookup, a file of plates as a

@@ -141,3 +141,8 @@ td.empty { text-align:center; padding:18px 10px; }
   .attention li { flex-direction:column; align-items:flex-start; }
 }
 #hooksecretbox{margin:4px 0 14px}#hookinfo{margin:12px 0}#hookactions{margin-bottom:20px}#hookcard h2+p+form{margin-top:4px}
+
+/* Sandbox organisations. */
+.banner { border-color:var(--info); border-left:4px solid var(--info); }
+.sandboxmode .bar { border-color:var(--info); }
+label.check { display:flex; gap:8px; align-items:flex-start; font-weight:normal; margin-top:10px; } label.check input { width:auto; margin-top:3px; }
