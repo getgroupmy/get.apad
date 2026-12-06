@@ -2,7 +2,7 @@ import Fastify from 'fastify';
 import {readFile} from 'node:fs/promises';
 import pg from 'pg';
 import {randomUUID,randomBytes,createHash,timingSafeEqual} from 'node:crypto';
-import {seal,unseal} from './vault.js';
+import {seal,unseal,currentKeyId} from './vault.js';
 import {permits,scopes} from './policy.js';
 import {registerAdminAuth} from './admin-auth.js';
 import {rateLimiter} from './rate-limit.js';
@@ -13,14 +13,23 @@ import {filterState} from './portal/origins.js';
 import {sessionContext,jobContext,submissionContext,receiptContext} from './portal/session.js';
 import {validate,describeLookups,describeSubmissions,payloadHash} from './portal/schema.js';
 import {allowed} from './admin-auth.js';
+import {verifyAudit} from './audit.js';
+import {webhookContext} from './sealed.js';
+import {parseWebhookUrl,newSecret,sealSecret,startDispatcher} from './webhooks.js';
+import {metrics,status} from './monitoring.js';
 const {DATABASE_URL,ADMIN_TOKEN,VAULT_KEY}=process.env;
 if(!DATABASE_URL || !ADMIN_TOKEN || ADMIN_TOKEN.length<32 || Buffer.from(VAULT_KEY||'','base64').length!==32)throw Error('Configure database and strong secrets');
+currentKeyId(); // also checks VAULT_PREVIOUS_KEYS
 const db=new pg.Pool({connectionString:DATABASE_URL});
 // Portal adapter: 'disabled' unless configured. Loaded at startup so a bad setting fails fast.
 const portal=loadAdapter();
 // Apply db/*.sql in order. Every file is idempotent; the advisory lock stops two instances migrating at once.
 {const dir=new URL('../db/',import.meta.url),c=await db.connect();try{await c.query('SELECT pg_advisory_lock(hashtext($1))',['getapad_migrate']);for(const f of (await readdir(dir)).filter(f=>f.endsWith('.sql')).sort())await c.query(await readFile(new URL(f,dir),'utf8'));}finally{await c.query('SELECT pg_advisory_unlock(hashtext($1))',['getapad_migrate']);c.release();}}
-const api=Fastify({logger:false,bodyLimit:65536});
+// Behind a TLS proxy (compose profile "tls"), TRUST_PROXY makes request.ip the client's address, which
+// the per-IP throttles depend on. Values: true (trust any), a hop count, or comma-separated proxy addresses.
+const trustProxy=(v=>!v||v==='false'?false:v==='true'?true:/^\d+$/.test(v)?Number(v):v.split(',').map(x=>x.trim()))(process.env.TRUST_PROXY);
+const hsts=String(process.env.PUBLIC_URL||'').startsWith('https://');
+const api=Fastify({logger:false,bodyLimit:65536,trustProxy});
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const token=r=>r.headers.authorization?.startsWith('Bearer ')?r.headers.authorization.slice(7):'';
 const uuid=s=>typeof s==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
@@ -28,14 +37,14 @@ const {authenticate:admin,owner,write}=await registerAdminAuth(api,db,ADMIN_TOKE
 async function transaction(fn){const c=await db.connect();try{await c.query('BEGIN');const result=await fn(c);await c.query('COMMIT');return result;}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}
 const audit=(c,t,actor,a,target)=>c.query('INSERT INTO audit(tenant_id,actor,action,target) VALUES($1,$2,$3,$4)',[t,actor,a,target]);
 api.setErrorHandler((e,r,p)=>p.code(e.statusCode===400?400:e.code==='23503'?404:500).send({error:e.statusCode===400?'invalid_request':e.code==='23503'?'not_found':'request_failed'}));
-api.addHook('onRequest',async(r,p)=>{p.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff').header('Referrer-Policy','no-referrer');});
+api.addHook('onRequest',async(r,p)=>{if(hsts)p.header('Strict-Transport-Security','max-age=31536000; includeSubDomains');p.header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff').header('Referrer-Policy','no-referrer');});
 // App API: limit each key (and each IP sending unknown keys) to bursts of 30, refilling at 2 requests a second.
 const appLimit=rateLimiter({capacity:30,refillPerSecond:2});
 api.addHook('onRequest',async(r,p)=>{if(!r.url.startsWith('/v1/'))return;const t=token(r);const res=appLimit(t?'k:'+hash(t):'ip:'+r.ip);if(!res.ok)return p.code(429).header('Retry-After',String(res.retryAfter)).send({error:'rate_limited'});});
 const assets=[['/console','admin.html','text/html; charset=utf-8'],['/console/admin.css','admin.css','text/css; charset=utf-8'],['/console/admin.js','admin.js','text/javascript; charset=utf-8']];
 for(const [path,file,type] of assets)api.get(path,async(r,p)=>p.header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'").type(type).send(await readFile(new URL('./static/'+file,import.meta.url),'utf8')));
 api.get('/',async(r,p)=>p.redirect('/console'));
-api.get('/admin/snapshot',{preHandler:admin},async(r)=>{const queries={tenants:'SELECT id,name FROM tenants ORDER BY name,id',accounts:'SELECT tenant_id,id,label,active,consent_by,consent_reference,consent_at,revoked_by,revoked_at FROM accounts ORDER BY label,id',apps:'SELECT tenant_id,id,name,active,key_issued_at,revoked_by,revoked_at FROM apps ORDER BY name,id',grants:'SELECT tenant_id,account_id,app_id,scopes,active FROM grants ORDER BY tenant_id,account_id,app_id',audit:'SELECT tenant_id,actor,action,target,created_at FROM audit ORDER BY id DESC LIMIT 200',sessions:'SELECT tenant_id,account_id,status,imported_by,imported_at,checked_at FROM browser_sessions ORDER BY imported_at',submissions:'SELECT tenant_id,id,account_id,app_id,type,payload_hash,status,attempts,requested_at,approved_by,approved_at,error,created_at,updated_at FROM submissions ORDER BY created_at DESC LIMIT 200',jobs:'SELECT tenant_id,id,account_id,app_id,kind,lookup,submission_id,status,requested_by,error,created_at,started_at,finished_at FROM jobs ORDER BY created_at DESC LIMIT 100'};const results=await Promise.all(Object.entries(queries).map(async([key,sql])=>{if(r.actor.role==='owner')return [key,(await db.query(sql)).rows];const col=key==='tenants'?'id':'tenant_id';const filtered=sql.replace(' ORDER BY ', ' WHERE '+col+'=$1 ORDER BY ');return [key,(await db.query(filtered,[r.actor.tenant_id])).rows];}));return Object.fromEntries(results);});
+api.get('/admin/snapshot',{preHandler:admin},async(r)=>{const queries={tenants:'SELECT id,name FROM tenants ORDER BY name,id',accounts:'SELECT tenant_id,id,label,active,consent_by,consent_reference,consent_at,revoked_by,revoked_at FROM accounts ORDER BY label,id',apps:'SELECT tenant_id,id,name,active,key_issued_at,revoked_by,revoked_at,webhook_url,webhook_secret_issued_at,webhook_previous_until FROM apps ORDER BY name,id',grants:'SELECT tenant_id,account_id,app_id,scopes,active FROM grants ORDER BY tenant_id,account_id,app_id',audit:'SELECT tenant_id,actor,action,target,created_at FROM audit ORDER BY id DESC LIMIT 200',sessions:'SELECT tenant_id,account_id,status,imported_by,imported_at,checked_at FROM browser_sessions ORDER BY imported_at',submissions:'SELECT tenant_id,id,account_id,app_id,type,payload_hash,status,attempts,requested_at,approved_by,approved_at,error,created_at,updated_at FROM submissions ORDER BY created_at DESC LIMIT 200',jobs:'SELECT tenant_id,id,account_id,app_id,kind,lookup,submission_id,status,requested_by,error,created_at,started_at,finished_at FROM jobs ORDER BY created_at DESC LIMIT 100'};const results=await Promise.all(Object.entries(queries).map(async([key,sql])=>{if(r.actor.role==='owner')return [key,(await db.query(sql)).rows];const col=key==='tenants'?'id':'tenant_id';const filtered=sql.replace(' ORDER BY ', ' WHERE '+col+'=$1 ORDER BY ');return [key,(await db.query(filtered,[r.actor.tenant_id])).rows];}));return Object.fromEntries(results);});
 api.get('/health',async()=>({status:'ok',liveAutomation:false}));
 // Readiness: process up and database reachable. Says nothing about the APAD portal (not connected).
 api.get('/ready',async(r,p)=>{try{await db.query('SELECT 1');return {status:'ready',database:'ok',liveAutomation:false};}catch{return p.code(503).send({status:'not_ready',database:'unreachable',liveAutomation:false});}});
@@ -50,7 +59,7 @@ api.post('/admin/apps/:id/rotate',{preHandler:write},async(r,p)=>{const {tenantI
 api.post('/admin/apps/:id/revoke',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});const ok=await transaction(async c=>{const q=await c.query('UPDATE apps SET active=false,revoked_by=$3,revoked_at=now() WHERE tenant_id=$1 AND id=$2 AND active RETURNING id',[tenantId,r.params.id,r.actor.username]);if(!q.rowCount)return false;await audit(c,tenantId,r.actor.username,'app.revoke',r.params.id);return true;});return ok?{ok:true}:p.code(404).send({error:'not_found'});});
 // Recomputes the audit hash chain. head is the latest hash: record it outside the database so that
 // deleting the newest rows (which the chain alone cannot reveal) is detectable too.
-api.get('/admin/audit/verify',{preHandler:owner},async()=>{const q=await db.query(`WITH c AS (SELECT id,prev_hash,hash,audit_row_hash(prev_hash,id,tenant_id,actor,action,target,created_at) AS calc,coalesce(lag(hash) OVER (ORDER BY id),'') AS expected_prev FROM audit WHERE hash IS NOT NULL) SELECT count(*)::int AS checked,min(id) FILTER (WHERE hash<>calc OR prev_hash<>expected_prev) AS broken_at,(SELECT hash FROM c ORDER BY id DESC LIMIT 1) AS head,(SELECT count(*)::int FROM audit WHERE hash IS NULL) AS unchained FROM c`);const v=q.rows[0];return {ok:v.broken_at===null,checked:v.checked,unchained:v.unchained,brokenAt:v.broken_at===null?null:String(v.broken_at),head:v.head};});
+api.get('/admin/audit/verify',{preHandler:owner},async()=>verifyAudit(db));
 // Many-to-many editing: apply up to 500 account/app changes atomically. Empty permissions end the
 // assignment. Every pair must belong to the tenant; new or widened access needs a live, consented account
 // and an active client. All changes succeed or none do.
@@ -184,4 +193,46 @@ api.post('/admin/submissions/:id/reconcile',{preHandler:write},async(r,p)=>{cons
   const jobId=await enqueue(c,{tenantId,accountId:sub.account_id,kind:'reconcile',requestedBy:r.actor.username,submissionId:r.params.id});if(!jobId)return 'queue_full';
   await audit(c,tenantId,r.actor.username,'submission.reconcile',r.params.id);return {jobId};});
  if(typeof out==='string')return p.code(out==='not_found'?404:out==='queue_full'?429:409).send({error:out});return p.code(202).send(out);});
+
+// ---- Webhooks (milestone 6). The secret is shown once, when issued or rotated. ----
+const appRow=(c,tenantId,id)=>c.query('SELECT * FROM apps WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[tenantId,id]).then(q=>q.rows[0]);
+const ids=(r,p)=>{const tenantId=r.body?.tenantId;if(!uuid(tenantId)||!uuid(r.params.id)){p.code(400).send({error:'invalid_request'});return null;}return tenantId;};
+api.get('/admin/apps/:id/webhook',{preHandler:admin},async(r,p)=>{const tenantId=r.query?.tenantId;if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});if(!allowed(r.actor,tenantId))return p.code(403).send({error:'forbidden'});
+ const app=(await db.query('SELECT webhook_url,webhook_secret_issued_at,webhook_previous_until FROM apps WHERE tenant_id=$1 AND id=$2',[tenantId,r.params.id])).rows[0];if(!app)return p.code(404).send({error:'not_found'});
+ const deliveries=(await db.query('SELECT id,event,status,attempts,last_status,last_error,created_at,delivered_at,next_attempt_at FROM webhook_deliveries WHERE tenant_id=$1 AND app_id=$2 ORDER BY created_at DESC LIMIT 25',[tenantId,r.params.id])).rows;
+ return {url:app.webhook_url,secretIssuedAt:app.webhook_secret_issued_at,previousSecretValidUntil:app.webhook_previous_until&&new Date(app.webhook_previous_until)>new Date()?app.webhook_previous_until:null,deliveries:deliveries.map(d=>({id:d.id,event:d.event,status:d.status,attempts:d.attempts,lastStatus:d.last_status,lastError:d.last_error,createdAt:d.created_at,deliveredAt:d.delivered_at,nextAttemptAt:d.status==='pending'?d.next_attempt_at:null}))};});
+// Sets or changes the URL. A secret is issued (and returned once) only if the app has none yet.
+api.put('/admin/apps/:id/webhook',{preHandler:write},async(r,p)=>{const tenantId=ids(r,p);if(!tenantId)return;const u=parseWebhookUrl(r.body?.url);if(!u)return p.code(400).send({error:'invalid_url'});
+ const out=await transaction(async c=>{const app=await appRow(c,tenantId,r.params.id);if(!app||!app.active)return null;let secret=null;
+  if(!app.webhook_secret_ciphertext){secret=newSecret();await c.query('UPDATE apps SET webhook_secret_ciphertext=$3,webhook_secret_issued_at=now(),webhook_previous_secret_ciphertext=NULL,webhook_previous_until=NULL WHERE tenant_id=$1 AND id=$2',[tenantId,app.id,sealSecret(secret,tenantId,app.id)]);}
+  await c.query('UPDATE apps SET webhook_url=$3 WHERE tenant_id=$1 AND id=$2',[tenantId,app.id,u.href]);
+  await audit(c,tenantId,r.actor.username,'webhook.set',app.id+' '+u.origin);return {url:u.href,...(secret?{secret}:{})};});
+ return out||p.code(404).send({error:'not_found'});});
+// New secret now; the old one keeps signing alongside it for 24 hours so the receiver can switch over.
+api.post('/admin/apps/:id/webhook/rotate',{preHandler:write},async(r,p)=>{const tenantId=ids(r,p);if(!tenantId)return;
+ const out=await transaction(async c=>{const app=await appRow(c,tenantId,r.params.id);if(!app||!app.active||!app.webhook_secret_ciphertext)return null;const secret=newSecret();
+  const old=unseal(app.webhook_secret_ciphertext,webhookContext(tenantId,app.id));
+  const q=await c.query("UPDATE apps SET webhook_secret_ciphertext=$3,webhook_previous_secret_ciphertext=$4,webhook_previous_until=now()+interval '24 hours',webhook_secret_issued_at=now() WHERE tenant_id=$1 AND id=$2 RETURNING webhook_previous_until",[tenantId,app.id,sealSecret(secret,tenantId,app.id),sealSecret(old,tenantId,app.id,{previous:true})]);
+  await audit(c,tenantId,r.actor.username,'webhook.rotate_secret',app.id);return {secret,previousSecretValidUntil:q.rows[0].webhook_previous_until};});
+ return out||p.code(404).send({error:'not_found'});});
+// Removes the webhook and both secrets; pending deliveries are failed.
+api.post('/admin/apps/:id/webhook/remove',{preHandler:write},async(r,p)=>{const tenantId=ids(r,p);if(!tenantId)return;
+ const ok=await transaction(async c=>{const q=await c.query('UPDATE apps SET webhook_url=NULL,webhook_secret_ciphertext=NULL,webhook_previous_secret_ciphertext=NULL,webhook_previous_until=NULL,webhook_secret_issued_at=NULL WHERE tenant_id=$1 AND id=$2 AND webhook_url IS NOT NULL RETURNING id',[tenantId,r.params.id]);if(!q.rowCount)return false;
+  await c.query("UPDATE webhook_deliveries SET status='failed',last_error='webhook_removed' WHERE tenant_id=$1 AND app_id=$2 AND status='pending'",[tenantId,r.params.id]);
+  await audit(c,tenantId,r.actor.username,'webhook.remove',r.params.id);return true;});
+ return ok?{ok:true}:p.code(404).send({error:'not_found'});});
+api.post('/admin/apps/:id/webhook/test',{preHandler:write},async(r,p)=>{const tenantId=ids(r,p);if(!tenantId)return;
+ const id=await transaction(async c=>{const q=await c.query("INSERT INTO webhook_deliveries(tenant_id,app_id,event,payload) SELECT tenant_id,id,'webhook.test',jsonb_build_object('appId',id) FROM apps WHERE tenant_id=$1 AND id=$2 AND active AND webhook_url IS NOT NULL RETURNING id",[tenantId,r.params.id]);if(!q.rowCount)return null;await audit(c,tenantId,r.actor.username,'webhook.test',r.params.id);return q.rows[0].id;});
+ return id?p.code(202).send({deliveryId:id}):p.code(404).send({error:'not_found'});});
+
+// ---- Monitoring (milestone 6) ----
+// Prometheus text format. Disabled (404) unless METRICS_TOKEN is set; counts only, no identifiers.
+api.get('/metrics',async(r,p)=>{const t=process.env.METRICS_TOKEN;if(!t||t.length<32)return p.code(404).send({error:'not_found'});
+ const a=Buffer.from(hash(token(r))),b=Buffer.from(hash(t));if(!timingSafeEqual(a,b))return p.code(401).send({error:'unauthorized'});
+ return p.type('text/plain; version=0.0.4').send(await metrics(db));});
+// Operational summary for the console. Owners see everything; others see their tenant's counts.
+api.get('/admin/status',{preHandler:admin},async r=>status(db,r.actor.role==='owner'?null:r.actor.tenant_id));
+
+const dispatcher=process.env.WEBHOOKS_ENABLED==='false'?null:startDispatcher(db);
+for(const sig of ['SIGINT','SIGTERM'])process.once(sig,async()=>{dispatcher?.stop();await api.close().catch(()=>{});await db.end().catch(()=>{});process.exit(0);});
 await api.listen({host:'0.0.0.0',port:Number(process.env.PORT||3000)});

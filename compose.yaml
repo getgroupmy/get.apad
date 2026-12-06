@@ -23,6 +23,10 @@ services:
       PORTAL_ADAPTER: ${PORTAL_ADAPTER:-disabled}
       SUBMISSIONS_ENABLED: ${SUBMISSIONS_ENABLED:-false}
       FIXTURE_PORTAL_URL: ${FIXTURE_PORTAL_URL:-}
+      VAULT_PREVIOUS_KEYS: ${VAULT_PREVIOUS_KEYS:-}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:
@@ -41,10 +45,31 @@ services:
       PORTAL_ADAPTER: ${PORTAL_ADAPTER:-disabled}
       SUBMISSIONS_ENABLED: ${SUBMISSIONS_ENABLED:-false}
       FIXTURE_PORTAL_URL: ${FIXTURE_PORTAL_URL:-}
+      VAULT_PREVIOUS_KEYS: ${VAULT_PREVIOUS_KEYS:-}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
       JOB_RESULT_TTL_HOURS: ${JOB_RESULT_TTL_HOURS:-24}
     depends_on:
       api:
         condition: service_started
+  # HTTPS in front of the API: `DOMAIN=gateway.example.org docker compose --profile tls up -d`,
+  # with TRUST_PROXY set to the proxy's network (or true when the API port is not published elsewhere).
+  proxy:
+    profiles: ["tls"]
+    image: caddy:2
+    environment:
+      DOMAIN: ${DOMAIN:-}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    depends_on:
+      api:
+        condition: service_started
 volumes:
   dbdata:
+  caddydata:
+  caddyconfig:
