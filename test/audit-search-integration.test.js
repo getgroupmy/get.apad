@@ -19,6 +19,10 @@ test('audit log search',{skip:!process.env.TEST_DATABASE_URL,timeout:120000},asy
  async function req(path,{status=200,...o}={}){const r=await call(path,o);assert.equal(r.status,status,(o.method||'GET')+' '+path+' '+JSON.stringify(r.data).slice(0,300));return r.data;}
 
  const sfx=randomBytes(3).toString('hex');
+ // Concurrent appends keep the chain intact (db/020.sql): ids are drawn after the chain lock is held.
+ {const pool=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL,max:20});
+  try{await Promise.all(Array.from({length:100},(_,i)=>pool.query("INSERT INTO audit(tenant_id,actor,action,target) VALUES(NULL,'race-'||$1,'test.race',$2)",[sfx,String(i)])));}finally{await pool.end();}
+  const v=await req('/admin/audit/verify');assert.equal(v.ok,true,'concurrent appends verify: '+JSON.stringify(v));}
  const T=(await req('/admin/tenants',{method:'POST',body:{name:'Audit '+sfx}})).id,U=(await req('/admin/tenants',{method:'POST',body:{name:'Other '+sfx}})).id;
  const A=await req('/admin/apps',{method:'POST',body:{tenantId:T,name:'Client '+sfx}}),B=await req('/admin/apps',{method:'POST',body:{tenantId:U,name:'Elsewhere '+sfx}});
  const password='long-test-password-'+sfx;
