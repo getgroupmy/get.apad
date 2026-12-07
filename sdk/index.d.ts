@@ -59,6 +59,9 @@ export declare class GetApadClient {
   getUsage(): Promise<Usage>;
   /** This client's own request log (no bodies or keys), newest first. */
   listRequests(opts?: { limit?: number; before?: string; outcome?: 'all' | 'errors' | 'ok'; error?: string }): Promise<{ requests: RequestLogEntry[]; next: string | null }>;
+  listWebhookDeliveries(opts?: { status?: WebhookDeliveryStatus; limit?: number; before?: string }): Promise<{ deliveries: WebhookDelivery[]; next: string | null }>;
+  replayWebhookDelivery(id: string): Promise<{ deliveryId: string }>;
+  replayFailedWebhooks(opts: { since: string | Date }): Promise<{ queued: number; more: boolean }>;
   listLookups(): Promise<LookupType[]>;
   lookup(accountId: string, type: string, input: Record<string, unknown>): Promise<{ jobId: string; status: 'queued' }>;
   getJob(jobId: string): Promise<Job>;
@@ -101,6 +104,15 @@ export declare function verifyWebhook(
   secrets: string | string[],
   opts?: { toleranceSec?: number; now?: number }
 ): WebhookEvent;
+
+export type WebhookDeliveryStatus = 'pending' | 'delivered' | 'failed';
+export interface WebhookDelivery {
+  id: string; event: WebhookEvent['event']; data: Record<string, unknown>; status: WebhookDeliveryStatus;
+  attempts: number; lastStatus: number | null; lastError: string | null;
+  createdAt: string; deliveredAt: string | null; nextAttemptAt: string | null;
+  /** How many times the notice was sent again on request. */
+  replays: number; replayedAt: string | null;
+}
 
 export interface RequestLogEntry {
   id: string;

@@ -141,6 +141,20 @@ is checked again. Each delivery has an id (`event.id`, also in `X-GetApad-Delive
 may send it more than once, so ignore repeats. `examples/webhook-receiver.js` does all of this and can
 be used as a starting point.
 
+If your receiver was down and notices ran out of attempts, catch up with replays instead of polling
+everything:
+
+```js
+const {deliveries} = await apad.listWebhookDeliveries({status: 'failed'});
+await apad.replayWebhookDelivery(deliveries[0].id);               // one notice
+await apad.replayFailedWebhooks({since: '2026-12-01T00:00:00Z'});  // every failed notice since then (up to 30 days)
+```
+
+A replayed notice keeps its id and data and is signed afresh; it also carries `X-GetApad-Replay: <n>`.
+That header is not signed, so treat it as a hint only. If you ignore notices whose id you have already
+handled, a replay of one you did handle is ignored too, which is usually what you want. Replays are
+limited to 10 at once, then one every 30 seconds.
+
 ## Sandbox
 A sandbox key (`sbx_…`, from a sandbox organisation) works exactly like a live key, against a simulated
 portal: nothing reaches APAD. `apad.sandbox` is true for one, and responses carry `X-GetApad-Sandbox: true`.

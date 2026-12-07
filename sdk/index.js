@@ -64,6 +64,13 @@ export class GetApadClient{
  /** This client's own request log, newest first: {requests, next}. Pass next as before for older entries. */
  listRequests({limit,before,outcome,error}={}){const q=new URLSearchParams(Object.entries({limit,before,outcome,error}).filter(([,v])=>v!==undefined&&v!==null).map(([k,v])=>[k,String(v)])).toString();
   return this.request('GET','/v1/requests'+(q?'?'+q:''));}
+ // Webhook notices this client was sent, newest first (with their data); pass `next` as `before` for older ones.
+ listWebhookDeliveries({status,limit,before}={}){const q=new URLSearchParams(Object.entries({status,limit,before}).filter(([,v])=>v!==undefined&&v!==null).map(([k,v])=>[k,String(v)])).toString();
+  return this.request('GET','/v1/webhook/deliveries'+(q?'?'+q:''));}
+ // Sends a delivered or failed notice again (same id, X-GetApad-Replay header). Rate-limited.
+ replayWebhookDelivery(id){return this.request('POST',`/v1/webhook/deliveries/${enc(id)}/replay`,{});}
+ // Sends again every failed notice created since `since` (ISO time, at most 30 days ago): {queued, more}.
+ replayFailedWebhooks({since}){return this.request('POST','/v1/webhook/replay',{since:since instanceof Date?since.toISOString():since});}
  listAccounts(){return this.request('GET','/v1/accounts');}
  /** Lookup types the gateway offers, with input and output schemas. */
  listLookups(){return this.request('GET','/v1/lookups');}

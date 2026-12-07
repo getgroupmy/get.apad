@@ -39,6 +39,10 @@
   {
    "name": "Requests",
    "description": "The client's own request log, for debugging."
+  },
+  {
+   "name": "Webhooks",
+   "description": "Notices sent to this client's webhook, and replays of them."
   }
  ],
  "paths": {
@@ -2023,6 +2027,322 @@
      }
     }
    }
+  },
+  "/v1/webhook/deliveries": {
+   "get": {
+    "operationId": "listWebhookDeliveries",
+    "summary": "Webhook notices",
+    "description": "Notices queued for this client's webhook, newest first, with their data. Kept for the organisation's webhook retention period. Page with `before` set to `next` from the previous page.",
+    "tags": [
+     "Webhooks"
+    ],
+    "parameters": [
+     {
+      "name": "status",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "pending",
+        "delivered",
+        "failed"
+       ]
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 200,
+       "default": 50
+      }
+     },
+     {
+      "name": "before",
+      "in": "query",
+      "required": false,
+      "description": "The `next` value of the previous page.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "deliveries",
+          "next"
+         ],
+         "properties": {
+          "deliveries": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/WebhookDelivery"
+           }
+          },
+          "next": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "description": "Pass as `before` for the next page; null on the last page."
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "`invalid_request`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "`ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/webhook/deliveries/{id}/replay": {
+   "post": {
+    "operationId": "replayWebhookDelivery",
+    "summary": "Send a notice again",
+    "description": "Queues a delivered or failed notice again with a fresh set of attempts. It keeps its id and data, is signed with the current secret(s), and carries `X-GetApad-Replay: <n>` (not signed: a hint only). A notice still pending cannot be replayed.",
+    "tags": [
+     "Webhooks"
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "format": "uuid"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Queued",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "deliveryId"
+         ],
+         "properties": {
+          "deliveryId": {
+           "type": "string",
+           "format": "uuid"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "`ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "`not_found`: no such notice for this client.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "`no_webhook` (the client has no webhook now) or `invalid_state` (still pending).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "`rate_limited`: replays are limited to 10 at once, then one every 30 seconds. See Retry-After.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/webhook/replay": {
+   "post": {
+    "operationId": "replayFailedWebhooks",
+    "summary": "Send failed notices again",
+    "description": "Queues again every failed notice created since `since`, oldest first, up to 1000 per call (`more` is true if there are more: call again). Counts as one replay for the rate limit.",
+    "tags": [
+     "Webhooks"
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "since"
+        ],
+        "properties": {
+         "since": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO date or time, not in the future and at most 30 days ago."
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Queued",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "queued",
+          "more"
+         ],
+         "properties": {
+          "queued": {
+           "type": "integer"
+          },
+          "more": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "`invalid_since`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "`ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "`no_webhook`: the client has no webhook now.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "`rate_limited`: replays are limited to 10 at once, then one every 30 seconds. See Retry-After.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "components": {
@@ -2652,6 +2972,96 @@
      "requestId": {
       "type": "string",
       "description": "Matches the X-Request-Id response header."
+     }
+    }
+   },
+   "WebhookDelivery": {
+    "type": "object",
+    "required": [
+     "id",
+     "event",
+     "data",
+     "status",
+     "attempts",
+     "lastStatus",
+     "lastError",
+     "createdAt",
+     "deliveredAt",
+     "nextAttemptAt",
+     "replays",
+     "replayedAt"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Also sent as X-GetApad-Delivery and as `id` in the body."
+     },
+     "event": {
+      "type": "string",
+      "enum": [
+       "submission.updated",
+       "lookup.finished",
+       "batch.finished",
+       "webhook.test"
+      ]
+     },
+     "data": {
+      "type": "object",
+      "description": "The notice's data: identifiers and statuses only."
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "pending",
+       "delivered",
+       "failed"
+      ]
+     },
+     "attempts": {
+      "type": "integer"
+     },
+     "lastStatus": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "lastError": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "createdAt": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "deliveredAt": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time"
+     },
+     "nextAttemptAt": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time",
+      "description": "Set while pending."
+     },
+     "replays": {
+      "type": "integer",
+      "description": "How many times the notice was sent again on request."
+     },
+     "replayedAt": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time"
      }
     }
    }
