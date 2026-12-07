@@ -4,6 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {seal} from './vault.js';
 import {jobContext} from './portal/session.js';
 import {permits} from './policy.js';
+import {PAUSED} from './account-pause.js';
 
 export const LEASE_SECONDS=120;
 export const MAX_QUEUED_PER_ACCOUNT=5;
@@ -38,6 +39,7 @@ export async function stillAllowed(db,job){
 
 // Oldest queued job whose account has nothing running. If another worker starts a job for the same
 // account between our SELECT and UPDATE, the unique index rejects ours and we try the next one.
+// Jobs of a paused account (db/021.sql) wait in the queue.
 // sandbox: true takes only sandbox organisations' jobs (src/sandbox.js), false only live ones; the
 // portal worker always passes false, so a sandbox job can never reach a portal.
 export async function claim(db,worker,{sandbox}={}){
@@ -46,7 +48,8 @@ export async function claim(db,worker,{sandbox}={}){
   const c=await db.connect();
   try{
    await c.query('BEGIN');
-   const q=await c.query(`SELECT id FROM jobs j WHERE status='queued' AND (SELECT sandbox FROM tenants t WHERE t.id=j.tenant_id)=$1 AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.tenant_id=j.tenant_id AND r.account_id=j.account_id AND r.status='running') ORDER BY created_at FOR UPDATE OF j SKIP LOCKED LIMIT 1`,[sandbox]);
+   const q=await c.query(`SELECT id FROM jobs j WHERE status='queued' AND (SELECT sandbox FROM tenants t WHERE t.id=j.tenant_id)=$1 AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.tenant_id=j.tenant_id AND r.account_id=j.account_id AND r.status='running')
+    AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.tenant_id=j.tenant_id AND a.id=j.account_id AND ${PAUSED('a')}) ORDER BY created_at FOR UPDATE OF j SKIP LOCKED LIMIT 1`,[sandbox]);
    if(!q.rowCount){await c.query('ROLLBACK');return null;}
    const u=await c.query(`UPDATE jobs SET status='running',worker=$2,started_at=now(),lease_until=now()+make_interval(secs=>$3) WHERE id=$1 RETURNING id,tenant_id,account_id,app_id,kind,lookup,input_ciphertext,submission_id`,[q.rows[0].id,worker,LEASE_SECONDS]);
    await c.query('COMMIT');return u.rows[0];

@@ -14,6 +14,7 @@ import {sessionContext,jobContext,submissionContext,receiptContext} from './port
 import {validate,describeLookups,describeSubmissions,payloadHash} from './portal/schema.js';
 import {allowed} from './admin-auth.js';
 import {verifyAudit} from './audit.js';
+import {PAUSED,parsePause,pauseAccount,resumeAccount,pauseOf,endPauses} from './account-pause.js';
 import {parseExpiry,writeGrant,expireGrants,MAX_DAYS as MAX_GRANT_DAYS} from './grant-expiry.js';
 import {parseAuditQuery,searchAudit,exportAudit,auditFacets} from './audit-search.js';
 import {webhookContext} from './sealed.js';
@@ -103,7 +104,7 @@ api.addHook('onResponse',async(r,p)=>{const e=entryFor(r,p,rateLimitedLogged);if
 const assets=[['/console','admin.html','text/html; charset=utf-8'],['/console/admin.css','admin.css','text/css; charset=utf-8'],['/console/admin.js','admin.js','text/javascript; charset=utf-8']];
 for(const [path,file,type] of assets)api.get(path,async(r,p)=>p.header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'").type(type).send(await readFile(new URL('./static/'+file,import.meta.url),'utf8')));
 api.get('/',async(r,p)=>p.redirect('/console'));
-api.get('/admin/snapshot',{preHandler:admin},async(r)=>{const queries={tenants:'SELECT id,name,sandbox FROM tenants ORDER BY name,id',accounts:'SELECT tenant_id,id,label,active,consent_by,consent_reference,consent_at,revoked_by,revoked_at,erased_at,erased_by,erasure_reference FROM accounts ORDER BY label,id',apps:'SELECT tenant_id,id,name,active,key_issued_at,revoked_by,revoked_at,webhook_url,webhook_secret_issued_at,webhook_previous_until,cardinality(allowed_ips)::int AS allowed_ip_count,max_scopes,key_last_used_at,CASE WHEN previous_key_until>now() THEN previous_key_until END AS previous_key_until,CASE WHEN previous_key_until>now() THEN previous_key_last_used_at END AS previous_key_last_used_at FROM apps ORDER BY name,id',grants:'SELECT tenant_id,account_id,app_id,scopes,active,expires_at,expired_at FROM grants ORDER BY tenant_id,account_id,app_id',audit:'SELECT tenant_id,actor,action,target,created_at FROM audit ORDER BY id DESC LIMIT 200',sessions:'SELECT tenant_id,account_id,status,imported_by,imported_at,checked_at FROM browser_sessions ORDER BY imported_at',submissions:'SELECT tenant_id,id,account_id,app_id,type,payload_hash,status,attempts,requested_at,approved_by,approved_at,error,created_at,updated_at,content_purged_at FROM submissions ORDER BY created_at DESC LIMIT 200',jobs:'SELECT tenant_id,id,account_id,app_id,kind,lookup,submission_id,status,requested_by,error,created_at,started_at,finished_at FROM jobs ORDER BY created_at DESC LIMIT 100'};const results=await Promise.all(Object.entries(queries).map(async([key,sql])=>{if(r.actor.role==='owner')return [key,(await db.query(sql)).rows];const col=key==='tenants'?'id':'tenant_id';const filtered=sql.replace(' ORDER BY ', ' WHERE '+col+'=$1 ORDER BY ');return [key,(await db.query(filtered,[r.actor.tenant_id])).rows];}));return Object.fromEntries(results);});
+api.get('/admin/snapshot',{preHandler:admin},async(r)=>{const queries={tenants:'SELECT id,name,sandbox FROM tenants ORDER BY name,id',accounts:'SELECT tenant_id,id,label,active,consent_by,consent_reference,consent_at,revoked_by,revoked_at,erased_at,erased_by,erasure_reference,paused_at,paused_by,pause_reason,paused_until FROM accounts ORDER BY label,id',apps:'SELECT tenant_id,id,name,active,key_issued_at,revoked_by,revoked_at,webhook_url,webhook_secret_issued_at,webhook_previous_until,cardinality(allowed_ips)::int AS allowed_ip_count,max_scopes,key_last_used_at,CASE WHEN previous_key_until>now() THEN previous_key_until END AS previous_key_until,CASE WHEN previous_key_until>now() THEN previous_key_last_used_at END AS previous_key_last_used_at FROM apps ORDER BY name,id',grants:'SELECT tenant_id,account_id,app_id,scopes,active,expires_at,expired_at FROM grants ORDER BY tenant_id,account_id,app_id',audit:'SELECT tenant_id,actor,action,target,created_at FROM audit ORDER BY id DESC LIMIT 200',sessions:'SELECT tenant_id,account_id,status,imported_by,imported_at,checked_at FROM browser_sessions ORDER BY imported_at',submissions:'SELECT tenant_id,id,account_id,app_id,type,payload_hash,status,attempts,requested_at,approved_by,approved_at,error,created_at,updated_at,content_purged_at FROM submissions ORDER BY created_at DESC LIMIT 200',jobs:'SELECT tenant_id,id,account_id,app_id,kind,lookup,submission_id,status,requested_by,error,created_at,started_at,finished_at FROM jobs ORDER BY created_at DESC LIMIT 100'};const results=await Promise.all(Object.entries(queries).map(async([key,sql])=>{if(r.actor.role==='owner')return [key,(await db.query(sql)).rows];const col=key==='tenants'?'id':'tenant_id';const filtered=sql.replace(' ORDER BY ', ' WHERE '+col+'=$1 ORDER BY ');return [key,(await db.query(filtered,[r.actor.tenant_id])).rows];}));return Object.fromEntries(results);});
 api.get('/health',async()=>({status:'ok',liveAutomation:false}));
 // Readiness: process up and database reachable. Says nothing about the APAD portal (not connected).
 api.get('/ready',async(r,p)=>{try{await db.query('SELECT 1');return {status:'ready',database:'ok',liveAutomation:false};}catch{return p.code(503).send({status:'not_ready',database:'unreachable',liveAutomation:false});}});
@@ -183,6 +184,14 @@ api.put('/admin/grants/batch',{preHandler:write},async(r,p)=>{const {tenantId,ch
   for(const ch of changes){const active=ch.permissions.length>0;const until=await writeGrant(c,{tenantId,accountId:ch.accountId,appId:ch.appId,permissions:ch.permissions,active,expiresAt:parseExpiry(ch.expiresAt).value});await audit(c,tenantId,r.actor.username,active?'grant.update':'grant.revoke',ch.accountId+'/'+ch.appId+(active&&until?' until='+new Date(until).toISOString():''));}
   return 'ok';});
  if(result!=='ok'){if(typeof result==='object')return p.code(409).send(result);return p.code(result==='not_found'?404:409).send({error:result});}return {updated:changes.length};});
+// ---- Pausing an account (db/021.sql, src/account-pause.js). Clients see when it ends, never the reason. ----
+const pausedReply=(p,pz)=>{if(pz.until)p.header('Retry-After',String(Math.max(1,Math.ceil((new Date(pz.until)-Date.now())/1000))));return p.code(409).send({error:'account_paused',until:pz.until?new Date(pz.until).toISOString():null});};
+api.post('/admin/accounts/:id/pause',{preHandler:write},async(r,p)=>{const tenantId=ids(r,p);if(!tenantId)return;const v=parsePause(r.body);if(v.error)return p.code(400).send(v);
+ const out=await transaction(c=>pauseAccount(c,{tenantId,accountId:r.params.id,reason:v.reason,until:v.until,by:r.actor.username}));
+ return out.error?p.code(out.error==='not_found'?404:409).send(out):out;});
+api.post('/admin/accounts/:id/resume',{preHandler:write},async(r,p)=>{const tenantId=ids(r,p);if(!tenantId)return;
+ const out=await transaction(c=>resumeAccount(c,{tenantId,accountId:r.params.id,by:r.actor.username}));
+ return out.error?p.code(out.error==='not_found'?404:409).send(out):out;});
 // ---- Portal sessions (milestone 3). No route returns session contents. ----
 api.get('/admin/portal',{preHandler:admin},async()=>({...describe(portal),submissionsEnabled:process.env.SUBMISSIONS_ENABLED==='true',sandbox:{enabled:sandboxEnabled(),lookups:Object.keys(sandbox.lookups),submissions:Object.keys(sandbox.submissions)}}));
 const liveAccount=async(c,tenantId,id)=>(await c.query('SELECT 1 FROM accounts WHERE tenant_id=$1 AND id=$2 AND active AND consent_at IS NOT NULL',[tenantId,id])).rowCount===1;
@@ -197,7 +206,7 @@ api.post('/admin/accounts/:id/session/clear',{preHandler:write},async(r,p)=>{con
 api.post('/admin/accounts/:id/session/check',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});if(!adapterFor(await isSandbox(tenantId)))return p.code(503).send({error:'portal_adapter_not_enabled'});
  const out=await transaction(async c=>{if(!(await liveAccount(c,tenantId,r.params.id)))return 'not_active';if(!(await c.query('SELECT 1 FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2',[tenantId,r.params.id])).rowCount)return 'no_session';const id=await enqueue(c,{tenantId,accountId:r.params.id,kind:'session_check',requestedBy:r.actor.username});if(!id)return 'queue_full';await audit(c,tenantId,r.actor.username,'session.check',r.params.id);return {jobId:id};});
  if(typeof out==='string')return p.code(out==='queue_full'?429:409).send({error:out});return p.code(202).send(out);});
-api.get('/v1/accounts',async(r,p)=>{const result=await db.query('SELECT a.id,a.label,ARRAY(SELECT x FROM unnest(g.scopes) x WHERE x=ANY(s.max_scopes)) AS scopes,g.expires_at AS "expiresAt" FROM apps s JOIN grants g ON g.tenant_id=s.tenant_id AND g.app_id=s.id JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id WHERE '+KEY_MATCH('s')+' AND s.active AND g.active AND (g.expires_at IS NULL OR g.expires_at>now()) AND a.active AND a.consent_at IS NOT NULL',[hash(token(r))]);if(!(await appFor(r)))return p.code(401).send({error:'unauthorized'});return result.rows;});
+api.get('/v1/accounts',async(r,p)=>{const result=await db.query('SELECT a.id,a.label,ARRAY(SELECT x FROM unnest(g.scopes) x WHERE x=ANY(s.max_scopes)) AS scopes,g.expires_at AS "expiresAt",'+PAUSED('a')+' AS paused,CASE WHEN '+PAUSED('a')+' THEN a.paused_until END AS "pausedUntil" FROM apps s JOIN grants g ON g.tenant_id=s.tenant_id AND g.app_id=s.id JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id WHERE '+KEY_MATCH('s')+' AND s.active AND g.active AND (g.expires_at IS NULL OR g.expires_at>now()) AND a.active AND a.consent_at IS NOT NULL',[hash(token(r))]);if(!(await appFor(r)))return p.code(401).send({error:'unauthorized'});return result.rows;});
 // API clients. Each call resolves the client from its key and rechecks tenant, client, account and scope.
 const GRANT_SQL='SELECT g.*,(a.active AND a.consent_at IS NOT NULL) AS account_active,s.active AS app_active,s.max_scopes,(g.expires_at IS NULL OR g.expires_at>now()) AS unexpired FROM apps s JOIN grants g ON g.tenant_id=s.tenant_id AND g.app_id=s.id JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id WHERE '+KEY_MATCH('s')+' AND a.id=$2';
 // Also marks the request as a sandbox one: its responses then carry X-GetApad-Sandbox: true.
@@ -210,6 +219,7 @@ api.get('/v1/lookups',async(r,p)=>{const app=await appFor(r);if(!app)return p.co
 api.post('/v1/accounts/:id/lookup',async(r,p)=>{const {id}=r.params;if(!uuid(id))return p.code(400).send({error:'invalid_request'});
  const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});
  if(!permits(await grantFor(r,id),'lookup'))return p.code(403).send({error:'forbidden'});
+ {const pz=await pauseOf(db,app.tenant_id,id);if(pz)return pausedReply(p,pz);}
  const ad=adapterFor(app.sandbox);if(!ad)return p.code(503).send({error:'portal_adapter_not_enabled'});
  const {type,input}=r.body||{};const lookup=typeof type==='string'&&Object.hasOwn(ad.lookups||{},type)?ad.lookups[type]:null;
  if(!lookup)return p.code(400).send({error:'unknown_lookup'});
@@ -320,6 +330,7 @@ const clientItem=i=>({...i,error:i.error?(BATCH_ERRORS.has(i.error)?i.error:'por
 api.post('/v1/accounts/:id/batches',{bodyLimit:262144},async(r,p)=>{const {id}=r.params;if(!uuid(id))return p.code(400).send({error:'invalid_request'});
  const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});
  if(!permits(await grantFor(r,id),'lookup'))return p.code(403).send({error:'forbidden'});
+ {const pz=await pauseOf(db,app.tenant_id,id);if(pz)return pausedReply(p,pz);}
  const ad=adapterFor(app.sandbox);if(!ad)return p.code(503).send({error:'portal_adapter_not_enabled'});
  const {type,items,idempotencyKey}=r.body||{};const lookup=typeof type==='string'&&Object.hasOwn(ad.lookups||{},type)?ad.lookups[type]:null;
  if(!lookup)return p.code(400).send({error:'unknown_lookup'});
@@ -420,6 +431,7 @@ api.get('/v1/submissions/:id',async(r,p)=>{const x=await clientSubmission(r,p,['
 api.post('/v1/submissions/:id/request',async(r,p)=>{const x=await clientSubmission(r,p,['submit']);if(!x)return;
  const {payloadHash:h}=r.body||{};if(typeof h!=='string'||!HASH.test(h))return p.code(400).send({error:'invalid_request'});
  if(h!==x.sub.payload_hash)return p.code(409).send({error:'hash_mismatch'});
+ {const pz=await pauseOf(db,x.app.tenant_id,x.sub.account_id);if(pz)return pausedReply(p,pz);}
  // A submission counts when it is requested (drafts are free); over quota it stays a draft.
  const out=await transaction(async c=>{const q=await c.query("UPDATE submissions SET status='pending_approval',requested_at=now(),updated_at=now() WHERE id=$1 AND status='draft' RETURNING *",[x.sub.id]);if(!q.rowCount)return null;await audit(c,x.app.tenant_id,'app:'+x.app.id,'submission.request',x.sub.id);
   return {row:q.rows[0],usage:await countUsage(c,{tenantId:x.app.tenant_id,appId:x.app.id,accountId:x.sub.account_id,kind:'submission'})};}).catch(e=>e instanceof QuotaExceeded?e:Promise.reject(e));
@@ -595,6 +607,7 @@ async function housekeeping(){
  return {sessions:await q('DELETE FROM console_sessions WHERE expires_at<=now()'),challenges:await q('DELETE FROM console_mfa_challenges WHERE expires_at<=now()'),
   rateLimits:await q("DELETE FROM rate_limits WHERE at<now()-interval '1 hour'"),
   expiredGrants:await expireGrants(db),
+  endedPauses:await endPauses(db),
   previousKeys:await q("UPDATE apps SET previous_key_hash=NULL,previous_key_until=NULL,previous_key_last_used_at=NULL WHERE previous_key_until<=now()"),
   ipRefusals:await q("DELETE FROM app_ip_refusals WHERE last_at<now()-interval '30 days'"),
   heartbeats:await q("DELETE FROM worker_heartbeats WHERE seen_at<now()-interval '1 day'"),

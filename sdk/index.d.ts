@@ -1,5 +1,5 @@
 export type Permission = 'lookup' | 'prepare' | 'submit';
-export interface Account { id: string; label: string; scopes: Permission[]; /** When this client's assignment to the account ends, or null. */ expiresAt: string | null }
+export interface Account { id: string; label: string; scopes: Permission[]; /** When this client's assignment to the account ends, or null. */ expiresAt: string | null; /** Paused by an administrator: new requests for it are refused with account_paused. */ paused: boolean; pausedUntil: string | null }
 export interface FieldSchema {
   type: 'string' | 'date' | 'boolean' | 'integer' | 'enum';
   nullable?: boolean; pattern?: string; maxLength?: number; values?: string[];
@@ -48,6 +48,8 @@ export declare class GetApadError extends Error {
   index?: number; requestId?: string; retryAfter?: number;
   /** Set with quota_exceeded. */
   quota?: { kind: 'lookup' | 'submission'; scope: 'grant' | 'app' | 'account' | 'tenant'; limit: number; resetsAt: string };
+  /** Set with account_paused: when the pause ends by itself, or null. */
+  until?: string | null;
 }
 export declare const JOB_FINAL: readonly JobStatus[];
 export declare const SUBMISSION_FINAL: readonly SubmissionStatus[];
