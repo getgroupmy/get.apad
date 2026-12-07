@@ -9,6 +9,7 @@
 // Operators are told through one channel per organisation (alert_channels): a signed JSON notice, or a
 // chat message for Slack or Google Chat incoming webhooks. Notices are sent and retried
 // like client webhooks, with the same address checks (src/webhooks.js).
+import {PAUSED} from './account-pause.js';
 import {post,sign,newSecret} from './webhooks.js';
 import {seal,unseal} from './vault.js';
 import {alertChannelContext} from './sealed.js';
@@ -22,7 +23,7 @@ export const atLeast=(severity,min)=>RANK[severity]>=RANK[min];
 export const EVENT_KINDS=['batch_stopped'];
 // Where an alert's subject points in the console.
 export const KINDS={session_needs_reauth:'accounts',lookup_failures:'accounts',batch_stopped:'activity',submission_uncertain:'submissions',
- approvals_waiting:'submissions',queue_stalled:'activity',worker_down:'overview',webhook_failing:'clients',key_ip_refused:'clients',old_key_in_use:'clients',grant_expiring:'assignments',quota_near:'usage',quota_reached:'usage'};
+ approvals_waiting:'submissions',queue_stalled:'activity',worker_down:'overview',webhook_failing:'clients',key_ip_refused:'clients',old_key_in_use:'clients',grant_expiring:'assignments',account_paused:'accounts',quota_near:'usage',quota_reached:'usage'};
 const MAX_ATTEMPTS=8;
 
 const pos=(v,d)=>{const n=Number(v);return Number.isFinite(n)&&n>0?n:d;};
@@ -49,8 +50,10 @@ async function conditions(c,{portalEnabled,t}){
   'submission_uncertain','critical',r=>r.id,r=>({submissionId:r.id,accountId:r.account_id,appId:r.app_id,since:r.updated_at}));
  add(await q(`SELECT tenant_id,count(*)::int AS n,min(COALESCE(requested_at,updated_at)) AS oldest FROM submissions WHERE status='pending_approval' GROUP BY 1
   HAVING min(COALESCE(requested_at,updated_at))<now()-make_interval(hours=>$1)`,[t.approvalHours]),'approvals_waiting','warning',()=>'tenant',r=>({count:r.n,oldestSince:r.oldest}));
- // Jobs waiting while nothing finishes: a long queue that is moving is not a problem.
- add(await q(`SELECT j.tenant_id,count(*)::int AS n,min(j.created_at) AS oldest FROM jobs j WHERE j.status='queued' GROUP BY 1
+ // Jobs waiting while nothing finishes: a long queue that is moving is not a problem. Jobs of a paused
+ // account are meant to wait (db/021.sql).
+ add(await q(`SELECT j.tenant_id,count(*)::int AS n,min(j.created_at) AS oldest FROM jobs j WHERE j.status='queued'
+  AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.tenant_id=j.tenant_id AND a.id=j.account_id AND ${PAUSED('a')}) GROUP BY 1
   HAVING min(j.created_at)<now()-make_interval(mins=>$1) AND NOT EXISTS (SELECT 1 FROM jobs x WHERE x.tenant_id=j.tenant_id AND x.finished_at>now()-make_interval(mins=>$1))`,[t.queueMinutes]),
   'queue_stalled','critical',()=>'tenant',r=>({queued:r.n,oldestSince:r.oldest}));
  if(portalEnabled){
@@ -77,6 +80,9 @@ async function conditions(c,{portalEnabled,t}){
   JOIN apps s ON s.tenant_id=g.tenant_id AND s.id=g.app_id WHERE g.active AND g.expires_at>now() AND g.expires_at<now()+make_interval(days=>$1)
   AND a.active AND a.consent_at IS NOT NULL AND s.active`,[t.grantDays]),
   'grant_expiring','warning',r=>`${r.account_id}:${r.app_id}`,r=>({accountId:r.account_id,appId:r.app_id,until:r.expires_at}));
+ // A paused account (db/021.sql), so nobody forgets to resume it. Resolves on resume.
+ add(await q(`SELECT a.tenant_id,a.id,a.paused_at,a.paused_by,a.paused_until,(SELECT count(*)::int FROM jobs j WHERE j.tenant_id=a.tenant_id AND j.account_id=a.id AND j.status='queued') AS queued
+  FROM accounts a WHERE a.active AND ${PAUSED('a')}`),'account_paused','info',r=>r.id,r=>({accountId:r.id,since:r.paused_at,by:r.paused_by,until:r.paused_until,queued:r.queued}));
  // Quotas: usage is counted at every level a quota can apply to (src/usage.js), so each quota's count
  // this month is the usage row with the same client and account.
  add(await q(`SELECT q.tenant_id,q.kind,q.app_id,q.account_id,q.monthly_limit AS lim,COALESCE(u.count,0)::int AS used FROM quotas q
@@ -169,6 +175,7 @@ export function describe(a,n={accounts:{},apps:{}},at=a.resolved_at?new Date(a.r
    return `The ${app} still uses its old key, which stops working in ${[h&&h+' h',(m||!h)&&m+' min'].filter(Boolean).join(' ')}. Give the client its new key, or rotate again with a longer overlap.`;}
   case 'grant_expiring':{const mins=Math.max(0,Math.ceil((new Date(s.until).getTime()-at)/60000)),d=Math.floor(mins/1440),h=Math.floor(mins%1440/60);
    return `The assignment of ${acct} to ${app} ends in ${d?d+' day'+(d===1?'':'s'):h?h+' h':mins+' min'}. Extend it if the client still needs the account.`;}
+  case 'account_paused':return `${acct[0].toUpperCase()+acct.slice(1)} has been paused for ${ago(s.since)} by ${s.by}${s.until?`, until ${new Date(s.until).toISOString().slice(0,16).replace('T',' ')} UTC`:' with no end set'}. ${s.queued?`${s.queued} job${s.queued===1?' is':'s are'} waiting. `:''}Clients' new requests for it are refused.`;
   case 'quota_near':case 'quota_reached':{
    const scope=s.appId===ALL?(s.accountId===ALL?'the organisation':acct):(s.accountId===ALL?app:`${app} on ${acct}`);
    return `${s.used} of ${s.limit} ${s.kind} quota used this month for ${scope}${a.kind==='quota_reached'?': new requests are refused':''}.`;}

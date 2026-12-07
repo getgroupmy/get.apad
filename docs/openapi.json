@@ -248,7 +248,7 @@
       }
      },
      "409": {
-      "description": "`not_active`, `no_session` or `needs_reauth`: a person must act before lookups can run.",
+      "description": "`not_active`, `no_session` or `needs_reauth`: a person must act before lookups can run. Or `account_paused`: an administrator paused the account. The body has `until` (ISO time or null), and Retry-After is set when `until` is.",
       "content": {
        "application/json": {
         "schema": {
@@ -784,7 +784,7 @@
       }
      },
      "409": {
-      "description": "`hash_mismatch`, or `invalid_state` with the current `status`.",
+      "description": "`hash_mismatch`, or `invalid_state` with the current `status`. Or `account_paused`: an administrator paused the account. The body has `until` (ISO time or null), and Retry-After is set when `until` is.",
       "content": {
        "application/json": {
         "schema": {
@@ -1108,7 +1108,7 @@
       }
      },
      "409": {
-      "description": "`not_active`, `no_session` or `needs_reauth`: a person must act before lookups can run. `idempotency_conflict`: the key was used for a different request.",
+      "description": "`not_active`, `no_session` or `needs_reauth`: a person must act before lookups can run. `idempotency_conflict`: the key was used for a different request. Or `account_paused`: an administrator paused the account. The body has `until` (ISO time or null), and Retry-After is set when `until` is.",
       "content": {
        "application/json": {
         "schema": {
@@ -2429,7 +2429,9 @@
      "id",
      "label",
      "scopes",
-     "expiresAt"
+     "expiresAt",
+     "paused",
+     "pausedUntil"
     ],
     "properties": {
      "id": {
@@ -2452,6 +2454,18 @@
       ],
       "format": "date-time",
       "description": "When this client's assignment to the account ends; null if it has no end. After that the account is no longer listed and requests for it are refused."
+     },
+     "paused": {
+      "type": "boolean",
+      "description": "An administrator has paused the account, for example during portal maintenance. New lookups, bulk lookups and submission requests for it are refused (409 account_paused) until it resumes; work already queued waits."
+     },
+     "pausedUntil": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time",
+      "description": "When the pause ends by itself, if set. Null when not paused or when no end is set."
      }
     }
    },

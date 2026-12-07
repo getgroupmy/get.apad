@@ -3,6 +3,7 @@
 import {randomUUID} from 'node:crypto';
 import {seal,unseal} from './vault.js';
 import {enqueue,MAX_QUEUED_PER_ACCOUNT} from './jobs.js';
+import {PAUSED} from './account-pause.js';
 import {countUsage,QuotaExceeded} from './usage.js';
 import {permits} from './policy.js';
 import {validate} from './portal/schema.js';
@@ -56,6 +57,8 @@ async function stop(c,b,reason){
 async function feedOne(c,id,adapter){
  const b=(await c.query("SELECT * FROM batches WHERE id=$1 AND status='running' FOR UPDATE SKIP LOCKED",[id])).rows[0];if(!b)return;
  let pending=b.stop_reason?0:(await c.query("SELECT count(*)::int AS n FROM batch_items WHERE batch_id=$1 AND status='pending'",[id])).rows[0].n;
+ // A paused account (db/021.sql): queue nothing more, and wait.
+ if(pending&&(await c.query('SELECT 1 FROM accounts a WHERE tenant_id=$1 AND id=$2 AND '+PAUSED('a'),[b.tenant_id,b.account_id])).rowCount)return;
  if(pending){
   const reason=await blocked(c,b,adapter);
   if(reason){await stop(c,b,reason);pending=0;}

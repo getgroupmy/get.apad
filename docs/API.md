@@ -8,6 +8,7 @@ Admin routes use Authorization: Bearer with ADMIN_TOKEN or a console session tok
 - With MFA_REQUIRED (default true), a session opened without a code gets 403 mfa_enrollment_required everywhere except /admin/session/me, logout and the two setup routes.
 - POST /admin/tenants {name}
 - POST /admin/accounts {tenantId,label,username,password,consent:true,consentReference} (stores encrypted credentials and a consent record; does not verify login). Without consent the request is refused with consent_required.
+- POST /admin/accounts/:id/pause {tenantId,reason,until?} pauses an account and POST /admin/accounts/:id/resume {tenantId} resumes it. See "Pausing an account" below.
 - POST /admin/accounts/:id/revoke {tenantId} withdraws the account: credentials are wiped, its assignments end and it cannot be re-enabled.
 - POST /admin/apps {tenantId,name,maxScopes?} returns {id,key,maxScopes}: the one-time API key, and the client's permission limit (default all three; 400 invalid_limit). See "Permission limits" below.
 - PUT /admin/apps/:id/limits {tenantId,maxScopes:["lookup"]} changes the limit (at least one permission) and returns {maxScopes,reducedAssignments,endedAssignments}.
@@ -86,3 +87,15 @@ Each API client has a permission limit: the most it may ever be allowed to do (`
 - From that moment every check treats the assignment as ended: requests (403 forbidden), queued jobs and bulk lookups when they run, and approval of submissions (client_not_permitted). It also disappears from GET /v1/accounts, which shows each account's `expiresAt` until then so the client can plan.
 - Housekeeping then marks the assignment ended and records `grant.expire` (actor `system`) in the audit log, once. Setting or changing an end time is in `grant.update` as `until=<time>`.
 - The `grant_expiring` alert warns 7 days ahead (`ALERT_GRANT_EXPIRY_DAYS`). In the console: Assignments → All assignments → End date.
+
+## Pausing an account
+
+- Pause an account when its work must stop for a while without revoking anything, for example during portal maintenance: POST /admin/accounts/:id/pause {tenantId,reason,until?} (operators and owners). `reason` is 1 to 200 characters (400 invalid_reason); `until` is an optional ISO time 5 minutes to 30 days ahead when the pause ends by itself (400 invalid_until). Pausing again changes the reason or end. Only an account that works can be paused (409 not_active); 404 not_found otherwise. Returns {pausedAt,until}.
+- While paused:
+  - API clients' new lookups, bulk lookups and submission requests for the account are refused with 409 `{"error":"account_paused","until":…}` (Retry-After when `until` is set). Clients never see the reason. Drafts can still be prepared.
+  - Nothing queued for the account starts: jobs, including approved submissions, reconciliations and session checks, wait in the queue, and running bulk lookups queue nothing more. A job already running finishes.
+  - GET /v1/accounts still lists the account, with `paused: true` and `pausedUntil`.
+  - The `account_paused` alert (info) stays open, and the account's waiting jobs do not raise `queue_stalled`.
+- POST /admin/accounts/:id/resume {tenantId} ends the pause now (409 not_paused if it is not paused). A pause with `until` ends by itself at that time; housekeeping then records it. Waiting work starts in its usual order.
+- Audited: `account.pause` and `account.pause_update` (with the end and reason), `account.resume` (by the person, or `system` with `scheduled`).
+- In the console: APAD accounts → Pause / Resume.

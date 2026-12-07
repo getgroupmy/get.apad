@@ -13,7 +13,7 @@ export class GetApadError extends Error{
  constructor(status,body,{retryAfter}={}){
   super(`GET.APAD ${status}: ${body?.error||'request_failed'}`);
   this.name='GetApadError';this.status=status;this.code=body?.error||'request_failed';
-  if(body?.fields)this.fields=body.fields;if(body?.index!==undefined)this.index=body.index;if(body?.status)this.currentStatus=body.status;if(body?.requestId)this.requestId=body.requestId;
+  if(body?.fields)this.fields=body.fields;if(body?.index!==undefined)this.index=body.index;if(body?.status)this.currentStatus=body.status;if(body?.requestId)this.requestId=body.requestId;if(body?.until!==undefined)this.until=body.until;
   if(retryAfter!==undefined)this.retryAfter=retryAfter;
   // quota_exceeded: which monthly quota ran out, its limit and when it resets. Not retried by the client.
   if(body?.error==='quota_exceeded')this.quota={kind:body.kind,scope:body.scope,limit:body.limit,resetsAt:body.resetsAt};

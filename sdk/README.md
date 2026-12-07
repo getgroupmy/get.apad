@@ -108,6 +108,11 @@ after `timeoutMs` (default 30 s).
 outside it (as the gateway sees it). It is not retried: ask an administrator to add the server's
 address, or check that the request leaves from the expected server.
 
+`409 account_paused` means an administrator paused the account, for example during portal
+maintenance. It is not retried. `error.until` says when the pause ends by itself (or is null), if it does;
+`listAccounts()` shows `paused` and `pausedUntil` for each account. Work you queued before the pause
+waits and runs when the account resumes.
+
 ## Request log
 
 `listRequests({limit, before, outcome, error})` returns this client's own recent requests, newest
