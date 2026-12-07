@@ -73,7 +73,7 @@ Test a restore regularly, into a separate database.
 
 | Secret | How |
 |---|---|
-| API client key | Console **Rotate key** or `POST /admin/apps/:id/rotate`. The old key stops at once. |
+| API client key | Console **Rotate key** or `POST /admin/apps/:id/rotate`. Choose an overlap (up to 7 days) to keep the old key working while the client switches; otherwise it stops at once. |
 | Webhook signing secret | Console **Rotate secret** or `POST /admin/apps/:id/webhook/rotate`. Both secrets sign for 24 hours. |
 | Console passwords and two-step sign-in | Owners revoke the user or reset two-step sign-in. |
 | `ADMIN_TOKEN` | Generate a new value, update the environment, restart the API. Prefer named console users; keep the bootstrap token for emergencies. |

@@ -77,6 +77,8 @@ export declare class GetApadClient {
   createDraft(accountId: string, draft: { type: string; idempotencyKey: string; payload: Record<string, unknown> }): Promise<Submission>;
   getSubmission(id: string): Promise<Submission>;
   requestSubmission(id: string, payloadHash: string): Promise<Submission>;
+  /** Set (from the last response) when this key has been rotated and works only until this time; null otherwise. */
+  keyExpiresAt: Date | null;
   /** True for a sandbox key (sbx_…). */
   readonly sandbox: boolean;
   /** Sandbox keys only (404 otherwise): approve this client's own submission. */
