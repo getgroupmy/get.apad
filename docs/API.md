@@ -25,6 +25,7 @@ Admin routes use Authorization: Bearer with ADMIN_TOKEN or a console session tok
 - Usage and quotas: GET /admin/quotas, PUT /admin/quotas, GET /admin/usage, GET /admin/usage.csv. See docs/USAGE.md.
 - GET /admin/status: worker, queue, submissions waiting, webhook failures; owners also see the vault key id and values left on old keys.
 - GET /admin/audit/verify (owners) recomputes the audit hash chain: {ok,checked,unchained,brokenAt,head}.
+- Audit log search: GET /admin/audit?tenantId&actor?&action?&subject?&text?&from?&to?&limit?(1-200, default 50)&before? returns {entries:[{id,at,actor,action,target}],next}, newest first. GET /admin/audit/facets?tenantId returns {actors,actions} for the search form. GET /admin/audit.csv with the same filters downloads every match. See "Audit log search" below.
 App routes use Authorization: Bearer APP_KEY. The full description is docs/openapi.json, also served at GET /v1/openapi.json; a JavaScript client is in sdk/ (sdk/README.md). Vehicle data by plate number uses the plate lookup convention in docs/PORTAL.md.
 - GET /v1/accounts lists assigned active accounts with a consent record, and their scopes.
 - Rate limits, shared across instances: each API client may burst 30 requests, refilling at 2 per second; an address sending keys that match no active client shares one such bucket; and every address is limited to bursts of 120 at 20 per second. Over a limit the API returns 429 rate_limited with Retry-After.
@@ -69,3 +70,12 @@ Each API client has a permission limit: the most it may ever be allowed to do (`
 - Lowering a limit removes the dropped permissions from all of the client's assignments in the same transaction; an assignment left with none ends. The response says how many were reduced and ended, and the change is audited as `app.limit`.
 - Every request and every job checks the limit again when it runs, with the assignment: work a client queued before its limit was lowered is refused (`forbidden`, or `client_not_permitted` when a submission is approved).
 - GET /v1/accounts lists only the permissions within the limit.
+
+## Audit log search
+
+- Every search is within one organisation the administrator may read (viewers included). Owners may pass `tenantId=gateway` for records that belong to no organisation, such as console user changes; anyone else gets 403 forbidden.
+- Filters, all optional and combined: `actor` (exact, e.g. `alice` or `app:<client id>`), `action` (exact, e.g. `webhook.replay`, or a group ending in a dot, e.g. `webhook.`), `subject` (a client, account or other id that appears in the record), `text` (any text in the actor, action or details, case-insensitive), `from` and `to` (a date, meaning the whole day in UTC, or an ISO time with a zone; `to` is exclusive for times and includes the whole day for dates). Anything invalid is 400 invalid_request.
+- Pages: pass `next` as `before` for older records.
+- Export: GET /admin/audit.csv takes the same filters (no paging) and returns at most 100,000 records, oldest first (400 too_many_records with `max` if more match: narrow the dates). Columns: id, time, actor, action, target, prev_hash, hash, hash_ok (`yes`, `no` if the record no longer matches its hash, or `unchained` for records from before chaining). The whole chain is checked on every export: `X-GetApad-Audit-Chain` is `intact` or `broken:<record id>`, `X-GetApad-Audit-Records` is the number of records and `X-GetApad-Audit-Mismatched` the number with `hash_ok` = no. Cells that start with =, +, -, @ or a tab are prefixed with ' so spreadsheets do not run them.
+- Each export is itself audited (`audit.export`, with the count and filters). Searching is not.
+- In the console: Activity → Audit log.
