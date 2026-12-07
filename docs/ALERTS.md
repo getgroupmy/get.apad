@@ -17,12 +17,13 @@ alerts in the console (**Overview → Alerts**) and can have them sent to one ad
 | `webhook_failing` | warning | at least 3 deliveries to one API client's webhook failed in 24 hours, with none delivered since | a delivery succeeds, or the failures age out |
 | `key_ip_refused` | warning | an API client's key was used from an address outside its IP allowlist in the last 24 hours (docs/API.md) | 24 hours pass with no further refusal, or the client is revoked |
 | `old_key_in_use` | warning | an API client's old key, kept working after a rotation, was used in the last hour and stops working within 24 hours (docs/API.md) | the client stops using it for an hour, the old key ends, or the client is revoked |
+| `grant_expiring` | warning | an assignment of an account to a client ends within 7 days (docs/API.md, "Expiring assignments") | the assignment is extended, its end time is removed, it ends, or the account or client stops working |
 | `quota_near` | warning | a monthly quota is at least 90% used | the month resets, the limit is raised, or it is reached |
 | `quota_reached` | critical | a monthly quota is used up: new requests are refused | the month resets or the limit is raised |
 
 Thresholds can be changed with `ALERT_LOOKUP_FAILURE_MIN` (5), `ALERT_LOOKUP_FAILURE_RATE` (0.5),
 `ALERT_UNCERTAIN_MINUTES` (15), `ALERT_APPROVAL_HOURS` (4), `ALERT_QUEUE_MINUTES` (10),
-`ALERT_WORKER_SECONDS` (120), `ALERT_WEBHOOK_FAILURES` (3) and `ALERT_QUOTA_PERCENT` (90).
+`ALERT_WORKER_SECONDS` (120), `ALERT_WEBHOOK_FAILURES` (3) `ALERT_QUOTA_PERCENT` (90) and `ALERT_GRANT_EXPIRY_DAYS` (7).
 
 Every API instance runs the checks every `ALERTS_INTERVAL_MS` (60 seconds), one instance at a time.
 `ALERTS_ENABLED=false` turns checking and sending off on an instance. **Check now** in the console

@@ -22,7 +22,7 @@ export const atLeast=(severity,min)=>RANK[severity]>=RANK[min];
 export const EVENT_KINDS=['batch_stopped'];
 // Where an alert's subject points in the console.
 export const KINDS={session_needs_reauth:'accounts',lookup_failures:'accounts',batch_stopped:'activity',submission_uncertain:'submissions',
- approvals_waiting:'submissions',queue_stalled:'activity',worker_down:'overview',webhook_failing:'clients',key_ip_refused:'clients',old_key_in_use:'clients',quota_near:'usage',quota_reached:'usage'};
+ approvals_waiting:'submissions',queue_stalled:'activity',worker_down:'overview',webhook_failing:'clients',key_ip_refused:'clients',old_key_in_use:'clients',grant_expiring:'assignments',quota_near:'usage',quota_reached:'usage'};
 const MAX_ATTEMPTS=8;
 
 const pos=(v,d)=>{const n=Number(v);return Number.isFinite(n)&&n>0?n:d;};
@@ -31,7 +31,7 @@ export const thresholds=(env=process.env)=>({
  lookupFailureMin:pos(env.ALERT_LOOKUP_FAILURE_MIN,5),lookupFailureRate:Math.min(1,pos(env.ALERT_LOOKUP_FAILURE_RATE,0.5)),
  uncertainMinutes:pos(env.ALERT_UNCERTAIN_MINUTES,15),approvalHours:pos(env.ALERT_APPROVAL_HOURS,4),queueMinutes:pos(env.ALERT_QUEUE_MINUTES,10),
  workerSeconds:pos(env.ALERT_WORKER_SECONDS,120),webhookFailures:pos(env.ALERT_WEBHOOK_FAILURES,3),quotaPercent:Math.min(99,pos(env.ALERT_QUOTA_PERCENT,90)),
- batchHours:24,retentionDays:pos(env.ALERT_RETENTION_DAYS,90)});
+ grantDays:pos(env.ALERT_GRANT_EXPIRY_DAYS,7),batchHours:24,retentionDays:pos(env.ALERT_RETENTION_DAYS,90)});
 
 // Each check returns [{tenant_id, key, kind, severity, subject}] for the problems that exist now.
 async function conditions(c,{portalEnabled,t}){
@@ -71,6 +71,12 @@ async function conditions(c,{portalEnabled,t}){
  add(await q(`SELECT tenant_id,id AS app_id,previous_key_until,previous_key_last_used_at FROM apps WHERE active AND previous_key_until>now()
   AND previous_key_until<now()+interval '24 hours' AND previous_key_last_used_at>now()-interval '1 hour'`),
   'old_key_in_use','warning',r=>r.app_id,r=>({appId:r.app_id,until:r.previous_key_until,lastUsedAt:r.previous_key_last_used_at}));
+ // Assignments that end within grantDays (db/019.sql), on an account and client that still work. Once
+ // extended, cleared or ended, the alert resolves.
+ add(await q(`SELECT g.tenant_id,g.account_id,g.app_id,g.expires_at FROM grants g JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id
+  JOIN apps s ON s.tenant_id=g.tenant_id AND s.id=g.app_id WHERE g.active AND g.expires_at>now() AND g.expires_at<now()+make_interval(days=>$1)
+  AND a.active AND a.consent_at IS NOT NULL AND s.active`,[t.grantDays]),
+  'grant_expiring','warning',r=>`${r.account_id}:${r.app_id}`,r=>({accountId:r.account_id,appId:r.app_id,until:r.expires_at}));
  // Quotas: usage is counted at every level a quota can apply to (src/usage.js), so each quota's count
  // this month is the usage row with the same client and account.
  add(await q(`SELECT q.tenant_id,q.kind,q.app_id,q.account_id,q.monthly_limit AS lim,COALESCE(u.count,0)::int AS used FROM quotas q
@@ -161,6 +167,8 @@ export function describe(a,n={accounts:{},apps:{}},at=a.resolved_at?new Date(a.r
   case 'key_ip_refused':return `The key of ${app} was used from ${s.addresses===1?'an address':s.addresses+' addresses'} outside its IP allowlist in the last 24 hours (latest ${s.latest}, ${ago(s.lastAt)==='0 min'?'just now':ago(s.lastAt)+' ago'}). If its servers have not moved, rotate the key.`;
   case 'old_key_in_use':{const mins=Math.max(0,Math.ceil((new Date(s.until).getTime()-at)/60000)),h=Math.floor(mins/60),m=mins%60;
    return `The ${app} still uses its old key, which stops working in ${[h&&h+' h',(m||!h)&&m+' min'].filter(Boolean).join(' ')}. Give the client its new key, or rotate again with a longer overlap.`;}
+  case 'grant_expiring':{const mins=Math.max(0,Math.ceil((new Date(s.until).getTime()-at)/60000)),d=Math.floor(mins/1440),h=Math.floor(mins%1440/60);
+   return `The assignment of ${acct} to ${app} ends in ${d?d+' day'+(d===1?'':'s'):h?h+' h':mins+' min'}. Extend it if the client still needs the account.`;}
   case 'quota_near':case 'quota_reached':{
    const scope=s.appId===ALL?(s.accountId===ALL?'the organisation':acct):(s.accountId===ALL?app:`${app} on ${acct}`);
    return `${s.used} of ${s.limit} ${s.kind} quota used this month for ${scope}${a.kind==='quota_reached'?': new requests are refused':''}.`;}

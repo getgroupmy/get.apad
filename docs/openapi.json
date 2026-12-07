@@ -2428,7 +2428,8 @@
     "required": [
      "id",
      "label",
-     "scopes"
+     "scopes",
+     "expiresAt"
     ],
     "properties": {
      "id": {
@@ -2443,6 +2444,14 @@
       "items": {
        "$ref": "#/components/schemas/Permission"
       }
+     },
+     "expiresAt": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "date-time",
+      "description": "When this client's assignment to the account ends; null if it has no end. After that the account is no longer listed and requests for it are refused."
      }
     }
    },

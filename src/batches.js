@@ -37,7 +37,7 @@ export const batchView=(b,counts)=>({id:b.id,accountId:b.account_id,type:b.looku
 // Why no more items of this batch may be queued now, or null. Checked again for every feed.
 async function blocked(c,b,adapter){
  if(!adapter.lookups?.[b.lookup])return 'unknown_lookup';
- const g=(await c.query('SELECT g.*,(a.active AND a.consent_at IS NOT NULL) AS account_active,s.active AS app_active,s.max_scopes FROM accounts a LEFT JOIN grants g ON g.tenant_id=a.tenant_id AND g.account_id=a.id AND g.app_id=$3 LEFT JOIN apps s ON s.tenant_id=a.tenant_id AND s.id=$3 WHERE a.tenant_id=$1 AND a.id=$2',[b.tenant_id,b.account_id,b.app_id])).rows[0];
+ const g=(await c.query('SELECT g.*,(a.active AND a.consent_at IS NOT NULL) AS account_active,s.active AS app_active,s.max_scopes,(g.expires_at IS NULL OR g.expires_at>now()) AS unexpired FROM accounts a LEFT JOIN grants g ON g.tenant_id=a.tenant_id AND g.account_id=a.id AND g.app_id=$3 LEFT JOIN apps s ON s.tenant_id=a.tenant_id AND s.id=$3 WHERE a.tenant_id=$1 AND a.id=$2',[b.tenant_id,b.account_id,b.app_id])).rows[0];
  if(!g?.account_active)return 'account_not_active';
  if(!permits(g,'lookup'))return 'forbidden';
  const s=(await c.query('SELECT status FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2',[b.tenant_id,b.account_id])).rows[0];

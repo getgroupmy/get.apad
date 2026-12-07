@@ -1,5 +1,5 @@
 export type Permission = 'lookup' | 'prepare' | 'submit';
-export interface Account { id: string; label: string; scopes: Permission[] }
+export interface Account { id: string; label: string; scopes: Permission[]; /** When this client's assignment to the account ends, or null. */ expiresAt: string | null }
 export interface FieldSchema {
   type: 'string' | 'date' | 'boolean' | 'integer' | 'enum';
   nullable?: boolean; pattern?: string; maxLength?: number; values?: string[];
