@@ -23,6 +23,7 @@ import {csvCell,csvLines} from './csv.js';
 import {SEVERITIES,FORMATS,listAlerts,acknowledge,channelView,setChannel,removeChannel,startAlerts,evaluateAlerts} from './alerts.js';
 import {FIELDS as RETENTION_FIELDS,LIMITS as RETENTION_LIMITS,policyFor,runRetention,eraseAccount} from './retention.js';
 import {MAX_ITEMS as MAX_BATCH_ITEMS,MAX_RUNNING_PER_APP as MAX_RUNNING_BATCHES,createBatch,cancelBatch,itemCounts,batchView,batchItems} from './batches.js';
+import {MAX_RANGES,clientAddress,recordRefusal,parseRanges,setRanges,allowlistView} from './allowlist.js';
 import {sandboxAdapter,startSandbox,KEY_PREFIX as SANDBOX_KEY_PREFIX,sealEmptySession} from './sandbox.js';
 import {ALL,KINDS,QuotaExceeded,countUsage,clientUsage,headroom,checkTimezone,currentPeriod,scopeOf,timezone} from './usage.js';
 const log=createLogger('api');
@@ -72,14 +73,19 @@ api.addHook('onRequest',async(r,p)=>{if(hsts)p.header('Strict-Transport-Security
 //  - an address sending keys that match no active client: bursts of 30, 2 a second.
 const ipLimit=sharedLimiter(db,{name:'app-ip',capacity:120,refillPerSecond:20}),appLimit=sharedLimiter(db,{name:'app',capacity:30,refillPerSecond:2}),badKeyLimit=sharedLimiter(db,{name:'app-badkey',capacity:30,refillPerSecond:2});
 const limited=(p,res)=>p.code(429).header('Retry-After',String(res.retryAfter)).send({error:'rate_limited'});
+// Then the client's IP allowlist (src/allowlist.js): a key used from outside it is refused here, before any
+// route runs, and recorded. Refusals count against the client's rate limit, which bounds how fast they
+// can be recorded.
 api.addHook('onRequest',async(r,p)=>{if(!r.url.startsWith('/v1/'))return;
  let res=await ipLimit(r.ip);if(!res.ok)return limited(p,res);
- const t=token(r),app=t?(await db.query('SELECT id FROM apps WHERE key_hash=$1 AND active',[hash(t)])).rows[0]:null;
- res=app?await appLimit(app.id):await badKeyLimit(r.ip);if(!res.ok)return limited(p,res);});
+ const t=token(r),address=clientAddress(r.ip),app=t?(await db.query('SELECT id,tenant_id,cardinality(allowed_ips)=0 OR COALESCE($2::inet<<=ANY(allowed_ips),false) AS ip_ok FROM apps WHERE key_hash=$1 AND active',[hash(t),address])).rows[0]:null;
+ res=app?await appLimit(app.id):await badKeyLimit(r.ip);if(!res.ok)return limited(p,res);
+ if(app&&!app.ip_ok){if(address)await transaction(async c=>{if(await recordRefusal(c,{tenantId:app.tenant_id,appId:app.id,address}))await audit(c,app.tenant_id,'system','app.ip_refused',app.id+' '+address);});
+  return p.code(403).send({error:'ip_not_allowed'});}});
 const assets=[['/console','admin.html','text/html; charset=utf-8'],['/console/admin.css','admin.css','text/css; charset=utf-8'],['/console/admin.js','admin.js','text/javascript; charset=utf-8']];
 for(const [path,file,type] of assets)api.get(path,async(r,p)=>p.header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'").type(type).send(await readFile(new URL('./static/'+file,import.meta.url),'utf8')));
 api.get('/',async(r,p)=>p.redirect('/console'));
-api.get('/admin/snapshot',{preHandler:admin},async(r)=>{const queries={tenants:'SELECT id,name,sandbox FROM tenants ORDER BY name,id',accounts:'SELECT tenant_id,id,label,active,consent_by,consent_reference,consent_at,revoked_by,revoked_at,erased_at,erased_by,erasure_reference FROM accounts ORDER BY label,id',apps:'SELECT tenant_id,id,name,active,key_issued_at,revoked_by,revoked_at,webhook_url,webhook_secret_issued_at,webhook_previous_until FROM apps ORDER BY name,id',grants:'SELECT tenant_id,account_id,app_id,scopes,active FROM grants ORDER BY tenant_id,account_id,app_id',audit:'SELECT tenant_id,actor,action,target,created_at FROM audit ORDER BY id DESC LIMIT 200',sessions:'SELECT tenant_id,account_id,status,imported_by,imported_at,checked_at FROM browser_sessions ORDER BY imported_at',submissions:'SELECT tenant_id,id,account_id,app_id,type,payload_hash,status,attempts,requested_at,approved_by,approved_at,error,created_at,updated_at,content_purged_at FROM submissions ORDER BY created_at DESC LIMIT 200',jobs:'SELECT tenant_id,id,account_id,app_id,kind,lookup,submission_id,status,requested_by,error,created_at,started_at,finished_at FROM jobs ORDER BY created_at DESC LIMIT 100'};const results=await Promise.all(Object.entries(queries).map(async([key,sql])=>{if(r.actor.role==='owner')return [key,(await db.query(sql)).rows];const col=key==='tenants'?'id':'tenant_id';const filtered=sql.replace(' ORDER BY ', ' WHERE '+col+'=$1 ORDER BY ');return [key,(await db.query(filtered,[r.actor.tenant_id])).rows];}));return Object.fromEntries(results);});
+api.get('/admin/snapshot',{preHandler:admin},async(r)=>{const queries={tenants:'SELECT id,name,sandbox FROM tenants ORDER BY name,id',accounts:'SELECT tenant_id,id,label,active,consent_by,consent_reference,consent_at,revoked_by,revoked_at,erased_at,erased_by,erasure_reference FROM accounts ORDER BY label,id',apps:'SELECT tenant_id,id,name,active,key_issued_at,revoked_by,revoked_at,webhook_url,webhook_secret_issued_at,webhook_previous_until,cardinality(allowed_ips)::int AS allowed_ip_count FROM apps ORDER BY name,id',grants:'SELECT tenant_id,account_id,app_id,scopes,active FROM grants ORDER BY tenant_id,account_id,app_id',audit:'SELECT tenant_id,actor,action,target,created_at FROM audit ORDER BY id DESC LIMIT 200',sessions:'SELECT tenant_id,account_id,status,imported_by,imported_at,checked_at FROM browser_sessions ORDER BY imported_at',submissions:'SELECT tenant_id,id,account_id,app_id,type,payload_hash,status,attempts,requested_at,approved_by,approved_at,error,created_at,updated_at,content_purged_at FROM submissions ORDER BY created_at DESC LIMIT 200',jobs:'SELECT tenant_id,id,account_id,app_id,kind,lookup,submission_id,status,requested_by,error,created_at,started_at,finished_at FROM jobs ORDER BY created_at DESC LIMIT 100'};const results=await Promise.all(Object.entries(queries).map(async([key,sql])=>{if(r.actor.role==='owner')return [key,(await db.query(sql)).rows];const col=key==='tenants'?'id':'tenant_id';const filtered=sql.replace(' ORDER BY ', ' WHERE '+col+'=$1 ORDER BY ');return [key,(await db.query(filtered,[r.actor.tenant_id])).rows];}));return Object.fromEntries(results);});
 api.get('/health',async()=>({status:'ok',liveAutomation:false}));
 // Readiness: process up and database reachable. Says nothing about the APAD portal (not connected).
 api.get('/ready',async(r,p)=>{try{await db.query('SELECT 1');return {status:'ready',database:'ok',liveAutomation:false};}catch{return p.code(503).send({status:'not_ready',database:'unreachable',liveAutomation:false});}});
@@ -471,6 +477,14 @@ api.post('/admin/apps/:id/webhook/test',{preHandler:write},async(r,p)=>{const te
  const id=await transaction(async c=>{const q=await c.query("INSERT INTO webhook_deliveries(tenant_id,app_id,event,payload) SELECT tenant_id,id,'webhook.test',jsonb_build_object('appId',id) FROM apps WHERE tenant_id=$1 AND id=$2 AND active AND webhook_url IS NOT NULL RETURNING id",[tenantId,r.params.id]);if(!q.rowCount)return null;await audit(c,tenantId,r.actor.username,'webhook.test',r.params.id);return q.rows[0].id;});
  return id?p.code(202).send({deliveryId:id}):p.code(404).send({error:'not_found'});});
 
+// ---- IP allowlists (db/013.sql, src/allowlist.js). An empty list lets the key be used from any address. ----
+api.get('/admin/apps/:id/ip-allowlist',{preHandler:admin},async(r,p)=>{const tenantId=r.query?.tenantId;if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});if(!allowed(r.actor,tenantId))return p.code(403).send({error:'forbidden'});
+ const v=await allowlistView(db,{tenantId,appId:r.params.id});return v?{...v,maxRanges:MAX_RANGES}:p.code(404).send({error:'not_found'});});
+api.put('/admin/apps/:id/ip-allowlist',{preHandler:write},async(r,p)=>{const tenantId=ids(r,p);if(!tenantId)return;const parsed=parseRanges(r.body?.ranges);if(parsed.error)return p.code(400).send(parsed);
+ const ranges=await transaction(async c=>{const out=await setRanges(c,{tenantId,appId:r.params.id,ranges:parsed.ranges});if(!out)return null;
+  await audit(c,tenantId,r.actor.username,'app.ip_allowlist',r.params.id+' '+(out.length?out.join(','):'any address'));return out;});
+ return ranges?{ranges}:p.code(404).send({error:'not_found'});});
+
 // ---- Monitoring (milestone 6) ----
 // Prometheus text format. Disabled (404) unless METRICS_TOKEN is set; counts only, no identifiers.
 api.get('/metrics',async(r,p)=>{const t=process.env.METRICS_TOKEN;if(!t||t.length<32)return p.code(404).send({error:'not_found'});
@@ -488,6 +502,7 @@ async function housekeeping(){
  const q=async(sql,args)=>(await db.query(sql,args)).rowCount;
  return {sessions:await q('DELETE FROM console_sessions WHERE expires_at<=now()'),challenges:await q('DELETE FROM console_mfa_challenges WHERE expires_at<=now()'),
   rateLimits:await q("DELETE FROM rate_limits WHERE at<now()-interval '1 hour'"),
+  ipRefusals:await q("DELETE FROM app_ip_refusals WHERE last_at<now()-interval '30 days'"),
   heartbeats:await q("DELETE FROM worker_heartbeats WHERE seen_at<now()-interval '1 day'"),
   retention:await runRetention(db)};
 }

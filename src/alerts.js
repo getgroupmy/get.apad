@@ -22,7 +22,7 @@ export const atLeast=(severity,min)=>RANK[severity]>=RANK[min];
 export const EVENT_KINDS=['batch_stopped'];
 // Where an alert's subject points in the console.
 export const KINDS={session_needs_reauth:'accounts',lookup_failures:'accounts',batch_stopped:'activity',submission_uncertain:'submissions',
- approvals_waiting:'submissions',queue_stalled:'activity',worker_down:'overview',webhook_failing:'clients',quota_near:'usage',quota_reached:'usage'};
+ approvals_waiting:'submissions',queue_stalled:'activity',worker_down:'overview',webhook_failing:'clients',key_ip_refused:'clients',quota_near:'usage',quota_reached:'usage'};
 const MAX_ATTEMPTS=8;
 
 const pos=(v,d)=>{const n=Number(v);return Number.isFinite(n)&&n>0?n:d;};
@@ -61,6 +61,11 @@ async function conditions(c,{portalEnabled,t}){
  add(await q(`SELECT d.tenant_id,d.app_id,count(*)::int AS n FROM webhook_deliveries d WHERE d.status='failed' AND d.created_at>now()-interval '24 hours' GROUP BY 1,2
   HAVING count(*)>=$1 AND NOT EXISTS (SELECT 1 FROM webhook_deliveries x WHERE x.tenant_id=d.tenant_id AND x.app_id=d.app_id AND x.status='delivered' AND x.created_at>max(d.created_at))`,[t.webhookFailures]),
   'webhook_failing','warning',r=>r.app_id,r=>({appId:r.app_id,failed:r.n}));
+ // A key used from outside its client's IP allowlist in the last 24 hours (src/allowlist.js): either the
+ // key has leaked or the client's servers moved. Only clients that still work.
+ add(await q(`SELECT f.tenant_id,f.app_id,count(*)::int AS addresses,max(f.last_at) AS last_at,(array_agg(host(f.address) ORDER BY f.last_at DESC))[1] AS latest
+  FROM app_ip_refusals f JOIN apps s ON s.tenant_id=f.tenant_id AND s.id=f.app_id WHERE s.active AND f.last_at>now()-interval '24 hours' GROUP BY 1,2`),
+  'key_ip_refused','warning',r=>r.app_id,r=>({appId:r.app_id,addresses:r.addresses,latest:r.latest,lastAt:r.last_at}));
  // Quotas: usage is counted at every level a quota can apply to (src/usage.js), so each quota's count
  // this month is the usage row with the same client and account.
  add(await q(`SELECT q.tenant_id,q.kind,q.app_id,q.account_id,q.monthly_limit AS lim,COALESCE(u.count,0)::int AS used FROM quotas q
@@ -148,6 +153,7 @@ export function describe(a,n={accounts:{},apps:{}},at=a.resolved_at?new Date(a.r
   case 'queue_stalled':return `${s.queued} portal job${s.queued===1?'':'s'} queued, the oldest for ${ago(s.oldestSince)}, and none finished recently.`;
   case 'worker_down':return s.lastSeenAt?`No portal worker has been seen for ${ago(s.lastSeenAt)}.`:'No portal worker has run yet.';
   case 'webhook_failing':return `Webhook deliveries to ${app} are failing (${s.failed} failed in the last 24 hours).`;
+  case 'key_ip_refused':return `The key of ${app} was used from ${s.addresses===1?'an address':s.addresses+' addresses'} outside its IP allowlist in the last 24 hours (latest ${s.latest}, ${ago(s.lastAt)==='0 min'?'just now':ago(s.lastAt)+' ago'}). If its servers have not moved, rotate the key.`;
   case 'quota_near':case 'quota_reached':{
    const scope=s.appId===ALL?(s.accountId===ALL?'the organisation':acct):(s.accountId===ALL?app:`${app} on ${acct}`);
    return `${s.used} of ${s.limit} ${s.kind} quota used this month for ${scope}${a.kind==='quota_reached'?': new requests are refused':''}.`;}

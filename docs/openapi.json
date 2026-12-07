@@ -3,7 +3,7 @@
  "info": {
   "title": "GET.APAD gateway API",
   "version": "0.1.0",
-  "description": "API for applications connected to a GET.APAD gateway. An application authenticates with its own API key and can reach only the APAD accounts, and only the actions (lookup, prepare, submit), that an administrator assigned to it. It never receives portal credentials. Submissions are sent only after a named person approves the exact payload hash in the console. Status changes can also be pushed to the application by signed webhooks (docs/WEBHOOKS.md).\n\nThis gateway is a development foundation: the live APAD portal adapter does not exist yet; with the default configuration lookup and submission routes return 503 `portal_adapter_not_enabled`.\n\nSandbox keys (`sbx_…`) belong to sandbox organisations: the same routes and types, run against a simulated portal, with responses marked `X-GetApad-Sandbox: true`. Special input values act out portal outcomes (docs/SANDBOX.md)."
+  "description": "API for applications connected to a GET.APAD gateway. An application authenticates with its own API key and can reach only the APAD accounts, and only the actions (lookup, prepare, submit), that an administrator assigned to it. It never receives portal credentials. Submissions are sent only after a named person approves the exact payload hash in the console. Status changes can also be pushed to the application by signed webhooks (docs/WEBHOOKS.md).\n\nThis gateway is a development foundation: the live APAD portal adapter does not exist yet; with the default configuration lookup and submission routes return 503 `portal_adapter_not_enabled`.\n\nSandbox keys (`sbx_…`) belong to sandbox organisations: the same routes and types, run against a simulated portal, with responses marked `X-GetApad-Sandbox: true`. Special input values act out portal outcomes (docs/SANDBOX.md).\n\nAn administrator can limit a client to the addresses of its servers (docs/API.md, IP allowlists). A key used from anywhere else is refused with 403 `ip_not_allowed` before the request is handled."
  },
  "servers": [
   {
@@ -70,6 +70,16 @@
        }
       }
      },
+     "403": {
+      "description": "`ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
      "429": {
       "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
       "headers": {
@@ -114,6 +124,16 @@
      },
      "401": {
       "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "`ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
       "content": {
        "application/json": {
         "schema": {
@@ -199,8 +219,18 @@
        }
       }
      },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
      "403": {
-      "description": "`forbidden`: no lookup permission on this account.",
+      "description": "`forbidden`: no lookup permission on this account. `ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
       "content": {
        "application/json": {
         "schema": {
@@ -219,26 +249,6 @@
        }
       }
      },
-     "503": {
-      "description": "`portal_adapter_not_enabled`.",
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      }
-     },
-     "401": {
-      "description": "Missing, unknown or revoked API key (`unauthorized`).",
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      }
-     },
      "429": {
       "description": "`rate_limited`: retry after the number of seconds in Retry-After. `quota_exceeded`: the monthly lookup quota is used up (see `scope`, `limit`, `resetsAt`); Retry-After counts to the end of the month and nothing was counted. `queue_full`: the account already has 5 jobs waiting.",
       "headers": {
@@ -248,6 +258,16 @@
         }
        }
       },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "`portal_adapter_not_enabled`.",
       "content": {
        "application/json": {
         "schema": {
@@ -325,8 +345,18 @@
        }
       }
      },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
      "403": {
-      "description": "`forbidden`: lookup access was withdrawn.",
+      "description": "`forbidden`: lookup access was withdrawn. `ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
       "content": {
        "application/json": {
         "schema": {
@@ -337,16 +367,6 @@
      },
      "404": {
       "description": "`not_found`: no such job for this client.",
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      }
-     },
-     "401": {
-      "description": "Missing, unknown or revoked API key (`unauthorized`).",
       "content": {
        "application/json": {
         "schema": {
@@ -419,6 +439,16 @@
        }
       }
      },
+     "403": {
+      "description": "`ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
      "429": {
       "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
       "headers": {
@@ -478,8 +508,18 @@
        }
       }
      },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
      "403": {
-      "description": "`forbidden`: no prepare permission.",
+      "description": "`forbidden`: no prepare permission. `ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
       "content": {
        "application/json": {
         "schema": {
@@ -498,26 +538,6 @@
        }
       }
      },
-     "503": {
-      "description": "`portal_adapter_not_enabled`.",
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      }
-     },
-     "401": {
-      "description": "Missing, unknown or revoked API key (`unauthorized`).",
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      }
-     },
      "429": {
       "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
       "headers": {
@@ -527,6 +547,16 @@
         }
        }
       },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "`portal_adapter_not_enabled`.",
       "content": {
        "application/json": {
         "schema": {
@@ -609,8 +639,18 @@
        }
       }
      },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
      "403": {
-      "description": "`forbidden`.",
+      "description": "`forbidden`. `ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
       "content": {
        "application/json": {
         "schema": {
@@ -621,16 +661,6 @@
      },
      "404": {
       "description": "`not_found`.",
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      }
-     },
-     "401": {
-      "description": "Missing, unknown or revoked API key (`unauthorized`).",
       "content": {
        "application/json": {
         "schema": {
@@ -715,8 +745,18 @@
        }
       }
      },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
      "403": {
-      "description": "`forbidden`.",
+      "description": "`forbidden`. `ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
       "content": {
        "application/json": {
         "schema": {
@@ -737,16 +777,6 @@
      },
      "409": {
       "description": "`hash_mismatch`, or `invalid_state` with the current `status`.",
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      }
-     },
-     "401": {
-      "description": "Missing, unknown or revoked API key (`unauthorized`).",
       "content": {
        "application/json": {
         "schema": {
@@ -835,8 +865,18 @@
        }
       }
      },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
      "403": {
-      "description": "`forbidden`.",
+      "description": "`forbidden`. `ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
       "content": {
        "application/json": {
         "schema": {
@@ -857,16 +897,6 @@
      },
      "409": {
       "description": "`invalid_state` with the current `status`.",
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      }
-     },
-     "401": {
-      "description": "Missing, unknown or revoked API key (`unauthorized`).",
       "content": {
        "application/json": {
         "schema": {
@@ -946,6 +976,16 @@
        }
       }
      },
+     "403": {
+      "description": "`ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
      "429": {
       "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
       "headers": {
@@ -1009,8 +1049,8 @@
      }
     },
     "responses": {
-     "202": {
-      "description": "Started",
+     "200": {
+      "description": "An existing batch with the same idempotency key and request.",
       "content": {
        "application/json": {
         "schema": {
@@ -1019,8 +1059,8 @@
        }
       }
      },
-     "200": {
-      "description": "An existing batch with the same idempotency key and request.",
+     "202": {
+      "description": "Started",
       "content": {
        "application/json": {
         "schema": {
@@ -1039,8 +1079,18 @@
        }
       }
      },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
      "403": {
-      "description": "`forbidden`: no lookup permission on this account.",
+      "description": "`forbidden`: no lookup permission on this account. `ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
       "content": {
        "application/json": {
         "schema": {
@@ -1059,26 +1109,6 @@
        }
       }
      },
-     "503": {
-      "description": "`portal_adapter_not_enabled`.",
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      }
-     },
-     "401": {
-      "description": "Missing, unknown or revoked API key (`unauthorized`).",
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      }
-     },
      "429": {
       "description": "`rate_limited`: retry after Retry-After. `quota_exceeded`: the batch is larger than what is left this month under the tightest lookup quota (`scope`, `limit`, `resetsAt`); nothing was stored. `too_many_batches`: the client already has `max` (5) batches running.",
       "headers": {
@@ -1088,6 +1118,16 @@
         }
        }
       },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "`portal_adapter_not_enabled`.",
       "content": {
        "application/json": {
         "schema": {
@@ -1169,6 +1209,16 @@
        }
       }
      },
+     "403": {
+      "description": "`ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
      "429": {
       "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
       "headers": {
@@ -1229,7 +1279,7 @@
       }
      },
      "403": {
-      "description": "`forbidden`: lookup access to the batch's account was withdrawn.",
+      "description": "`forbidden`: lookup access to the batch's account was withdrawn. `ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
       "content": {
        "application/json": {
         "schema": {
@@ -1377,7 +1427,7 @@
       }
      },
      "403": {
-      "description": "`forbidden`: lookup access to the batch's account was withdrawn.",
+      "description": "`forbidden`: lookup access to the batch's account was withdrawn. `ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
       "content": {
        "application/json": {
         "schema": {
@@ -1456,7 +1506,7 @@
       }
      },
      "403": {
-      "description": "`forbidden`: lookup access to the batch's account was withdrawn.",
+      "description": "`forbidden`: lookup access to the batch's account was withdrawn. `ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
       "content": {
        "application/json": {
         "schema": {
@@ -1536,16 +1586,6 @@
        }
       }
      },
-     "409": {
-      "description": "`invalid_state` with the current `status`: the batch has already ended.",
-      "content": {
-       "application/json": {
-        "schema": {
-         "$ref": "#/components/schemas/Error"
-        }
-       }
-      }
-     },
      "401": {
       "description": "Missing, unknown or revoked API key (`unauthorized`).",
       "content": {
@@ -1557,7 +1597,7 @@
       }
      },
      "403": {
-      "description": "`forbidden`: lookup access to the batch's account was withdrawn.",
+      "description": "`forbidden`: lookup access to the batch's account was withdrawn. `ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
       "content": {
        "application/json": {
         "schema": {
@@ -1568,6 +1608,16 @@
      },
      "404": {
       "description": "`not_found`: no such batch for this client.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "`invalid_state` with the current `status`: the batch has already ended.",
       "content": {
        "application/json": {
         "schema": {
@@ -1668,7 +1718,7 @@
       }
      },
      "403": {
-      "description": "`forbidden`.",
+      "description": "`forbidden`. `ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
       "content": {
        "application/json": {
         "schema": {
@@ -1794,7 +1844,7 @@
       }
      },
      "403": {
-      "description": "`forbidden`.",
+      "description": "`forbidden`. `ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
       "content": {
        "application/json": {
         "schema": {

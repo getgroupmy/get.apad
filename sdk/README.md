@@ -104,6 +104,10 @@ The client retries only `429 rate_limited`, waiting as long as `Retry-After` ask
 `429 queue_full`, which means the account's queue is full and is not a rate limit. Requests time out
 after `timeoutMs` (default 30 s).
 
+`403 ip_not_allowed` means the client has an IP allowlist and this request came from an address
+outside it (as the gateway sees it). It is not retried: ask an administrator to add the server's
+address, or check that the request leaves from the expected server.
+
 ## Webhooks
 
 ```js
