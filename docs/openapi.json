@@ -2693,6 +2693,31 @@
      "contentPurged": {
       "type": "boolean",
       "description": "True once the payload and receipt were removed under the organisation's retention policy or an erasure request (docs/RETENTION.md). The record, status and payload hash stay."
+     },
+     "approvals": {
+      "type": [
+       "object",
+       "null"
+      ],
+      "description": "While the submission waits for approval (pending_approval or not_submitted): how many approvals it needs under the organisation's rule and how many it has. Two-person approval needs two different people; nothing is sent until the second. Null in every other status. Approvers are never named.",
+      "required": [
+       "required",
+       "given"
+      ],
+      "properties": {
+       "required": {
+        "type": "integer",
+        "enum": [
+         1,
+         2
+        ]
+       },
+       "given": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 1
+       }
+      }
      }
     }
    },

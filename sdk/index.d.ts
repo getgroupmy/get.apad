@@ -21,6 +21,8 @@ export interface Submission {
   error: string | null; createdAt: string; updatedAt: string; receipt: Record<string, unknown> | null;
   /** The payload and receipt were removed under the retention policy or an erasure request. */
   contentPurged: boolean;
+  /** While waiting for approval: approvals needed (2 under two-person approval) and given so far. Null otherwise. */
+  approvals: { required: 1 | 2; given: number } | null;
 }
 export interface WebhookEvent<T = Record<string, unknown>> {
   id: string; event: 'submission.updated' | 'lookup.finished' | 'batch.finished' | 'webhook.test'; createdAt: string; data: T;

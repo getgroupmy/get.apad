@@ -11,7 +11,7 @@ alerts in the console (**Overview → Alerts**) and can have them sent to one ad
 | `lookup_failures` | warning | at least 5 lookups for one account finished in the last hour and at least half failed | the last hour is below either threshold |
 | `batch_stopped` | warning | a bulk lookup stopped (quota reached, access removed, session expired …) in the last 24 hours | someone acknowledges it |
 | `submission_uncertain` | critical | a submission's outcome has been uncertain for over 15 minutes (docs/SUBMISSIONS.md) | it is reconciled |
-| `approvals_waiting` | warning | a submission has waited for approval for over 4 hours (one alert per organisation, with the count) | none waits that long |
+| `approvals_waiting` | warning | a submission has waited for approval for over 4 hours (one alert per organisation, with the count and how many have one of two approvals) | none waits that long |
 | `queue_stalled` | critical | a portal job has been queued for over 10 minutes (not counting paused accounts) and none of the organisation's jobs finished in that time | jobs move again |
 | `worker_down` | critical | the portal adapter is enabled and no worker has been seen for 120 seconds. Gateway-wide: every organisation sees it | a worker is seen |
 | `webhook_failing` | warning | at least 3 deliveries to one API client's webhook failed in 24 hours, with none delivered since | a delivery succeeds, or the failures age out |

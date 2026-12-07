@@ -38,6 +38,25 @@ worker refuses submit jobs.
    - `uncertain`: anything else, such as a timeout, an error, a blocked redirect, an unreadable
      answer, or the worker stopping mid-send.
 
+## Two-person approval
+An organisation can require two different people to approve a submission before it is sent
+(**Submissions → Approval rule**), for every submission type or only the types chosen.
+- The first approval is recorded and nothing is queued. The submission stays `pending_approval`
+  (or `not_submitted`) and the console shows "Waiting for 2nd approval" with who gave the first.
+- The second approval must come from a **different** named operator or owner (409 `same_approver`
+  otherwise), for the same payload hash. Only then is it queued and sent. Either person, or anyone else
+  with write access, can still decline it.
+- A first approval counts only while its giver can still approve for the organisation: if their
+  console user is revoked or moved, the next approval becomes the first again.
+- Approving again after `not_sent` is a new attempt and needs two people again.
+- The rule is read when each approval is given, so changing it applies to submissions already
+  waiting: turned off, the next approval sends it.
+- Operators can turn the rule on or widen it. **Narrowing it or turning it off needs a gateway owner**
+  (403 `owner_required`), so one operator cannot switch it off and then approve alone.
+- API clients see `approvals: {required, given}` on a waiting submission (never who approved). No webhook
+  is sent for a first approval, since the status does not change.
+- The sandbox client's own approve shortcut (docs/SANDBOX.md) approves in one step, whatever the rule.
+
 ## Uncertain results: reconciliation, never retry
 An uncertain submission is **never sent again** by the gateway. Instead it queues a read-only
 **reconciliation** job that searches the portal for the client reference.
@@ -63,18 +82,23 @@ cannot send a submission twice.
   - 400 `unknown_submission_type`, `invalid_idempotency_key`, or `invalid_payload` with `fields`;
   - 409 `idempotency_conflict` or `not_active`.
 - `GET /v1/submissions/:id` (`prepare` or `submit` scope) returns
-  `{id, accountId, type, status, payloadHash, attempts, error, receipt, createdAt, updatedAt}`.
+  `{id, accountId, type, status, payloadHash, attempts, approvals, error, receipt, createdAt, updatedAt}`.
   Only the client that created the submission can read it (404 otherwise).
 - `POST /v1/submissions/:id/request {payloadHash}` (`submit`): 409 `hash_mismatch` or `invalid_state`.
 - `POST /v1/submissions/:id/cancel`: withdraws a draft or a pending request.
 - Console:
   - `GET /admin/submissions/:id?tenantId=` returns the submission with its decrypted payload;
-  - `POST /admin/submissions/:id/approve`, `/decline`, `/reconcile`.
+  - `POST /admin/submissions/:id/approve`, `/decline`, `/reconcile`. Approve returns 202 `{jobId}` when
+    it is queued, or 200 `{approvals:{required:2,given:1}}` for a first approval under the two-person rule.
   - Approve errors: 403 `named_user_required`; 503 `submissions_disabled`; 429 `queue_full`;
-    409 `hash_mismatch`, `invalid_state`, `content_purged`, `client_not_permitted`, `no_session` or `needs_reauth`.
+    409 `hash_mismatch`, `invalid_state`, `content_purged`, `client_not_permitted`, `no_session`, `needs_reauth`
+    or `same_approver`.
+  - `PUT /admin/approval-rule {tenantId, twoPerson, types}` (operators and owners): `types` empty means
+    every type. Returns the rule with `changed`. 400 `invalid_rule`; 403 `owner_required` to narrow or turn it off.
 
 Audited: `submission.create` (with hash), `submission.request`, `submission.cancel`,
-`submission.approve` (approver and hash), `submission.decline`, `submission.reconcile`.
+`submission.approve_first` (first approver and hash), `submission.approve` (approver and hash, with
+`first=<user>` under the two-person rule), `submission.decline`, `submission.reconcile`, and `tenant.approval_rule`.
 Revoking an account cancels its drafts and pending requests, and marks approved-but-unsent ones `not_submitted`.
 
 Payloads and receipts are removed after the organisation's retention period once a submission is final

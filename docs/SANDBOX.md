@@ -59,6 +59,7 @@ test end to end:
 
 - `POST /v1/sandbox/submissions/:id/approve {payloadHash}` approves the client's own submission, as a
   named operator would in the console (needs `submit`). Recorded as approved by `app:<client id>`.
+  It approves in one step even when the organisation requires two-person approval (docs/SUBMISSIONS.md).
 - `POST /v1/sandbox/accounts/:id/sign-in` signs a test account in again, for example after `SBX401`
   (needs any permission on the account).
 

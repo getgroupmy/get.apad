@@ -48,8 +48,8 @@ async function conditions(c,{portalEnabled,t}){
   'lookup_failures','warning',r=>r.account_id,r=>({accountId:r.account_id,finished:r.finished,failed:r.failed}));
  add(await q(`SELECT tenant_id,id,account_id,app_id,updated_at FROM submissions WHERE status='uncertain' AND updated_at<now()-make_interval(mins=>$1)`,[t.uncertainMinutes]),
   'submission_uncertain','critical',r=>r.id,r=>({submissionId:r.id,accountId:r.account_id,appId:r.app_id,since:r.updated_at}));
- add(await q(`SELECT tenant_id,count(*)::int AS n,min(COALESCE(requested_at,updated_at)) AS oldest FROM submissions WHERE status='pending_approval' GROUP BY 1
-  HAVING min(COALESCE(requested_at,updated_at))<now()-make_interval(hours=>$1)`,[t.approvalHours]),'approvals_waiting','warning',()=>'tenant',r=>({count:r.n,oldestSince:r.oldest}));
+ add(await q(`SELECT tenant_id,count(*)::int AS n,count(*) FILTER (WHERE first_approved_by IS NOT NULL AND first_approved_attempt=attempts)::int AS second,min(COALESCE(requested_at,updated_at)) AS oldest FROM submissions WHERE status='pending_approval' GROUP BY 1
+  HAVING min(COALESCE(requested_at,updated_at))<now()-make_interval(hours=>$1)`,[t.approvalHours]),'approvals_waiting','warning',()=>'tenant',r=>({count:r.n,awaitingSecond:r.second,oldestSince:r.oldest}));
  // Jobs waiting while nothing finishes: a long queue that is moving is not a problem. Jobs of a paused
  // account are meant to wait (db/021.sql).
  add(await q(`SELECT j.tenant_id,count(*)::int AS n,min(j.created_at) AS oldest FROM jobs j WHERE j.status='queued'
@@ -166,7 +166,7 @@ export function describe(a,n={accounts:{},apps:{}},at=a.resolved_at?new Date(a.r
   case 'lookup_failures':return `${s.failed} of ${s.finished} lookups for ${acct} failed in the last hour.`;
   case 'batch_stopped':return `A bulk lookup of ${s.total} plates for ${acct} stopped: ${REASONS[s.reason]||s.reason||'unknown reason'}.`;
   case 'submission_uncertain':return `A submission for ${acct} has had an uncertain outcome for ${ago(s.since)}. Check the portal and record the outcome.`;
-  case 'approvals_waiting':return `${s.count} submission${s.count===1?'':'s'} waiting for approval, the oldest for ${ago(s.oldestSince)}.`;
+  case 'approvals_waiting':return `${s.count} submission${s.count===1?'':'s'} waiting for approval${!s.awaitingSecond?'':s.count===1?', with one of two approvals':s.awaitingSecond===s.count?', all with one of two approvals':`, ${s.awaitingSecond} with one of two approvals`}, the oldest for ${ago(s.oldestSince)}.`;
   case 'queue_stalled':return `${s.queued} portal job${s.queued===1?'':'s'} queued, the oldest for ${ago(s.oldestSince)}, and none finished recently.`;
   case 'worker_down':return s.lastSeenAt?`No portal worker has been seen for ${ago(s.lastSeenAt)}.`:'No portal worker has run yet.';
   case 'webhook_failing':return `Webhook deliveries to ${app} are failing (${s.failed} failed in the last 24 hours).`;

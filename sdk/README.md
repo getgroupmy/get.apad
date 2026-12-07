@@ -74,6 +74,7 @@ const s = await apad.prepareAndRequest(account.id, {
   payload: {applicant: 'Alice Tan', vehicles: 3, startDate: '2027-01-01'},
 });
 // s.status === 'pending_approval': a named person must approve this exact payload in the console.
+// s.approvals: {required: 1 or 2, given}. Some organisations require two different people.
 const done = await apad.waitForSubmission(s.id);
 ```
 

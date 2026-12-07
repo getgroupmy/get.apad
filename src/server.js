@@ -15,6 +15,7 @@ import {validate,describeLookups,describeSubmissions,payloadHash} from './portal
 import {allowed} from './admin-auth.js';
 import {verifyAudit} from './audit.js';
 import {PAUSED,parsePause,pauseAccount,resumeAccount,pauseOf,endPauses} from './account-pause.js';
+import {parseRule,ruleOf,loosens,needsTwo,firstApproval,approvalsView,describeRule} from './two-person.js';
 import {parseExpiry,writeGrant,expireGrants,MAX_DAYS as MAX_GRANT_DAYS} from './grant-expiry.js';
 import {parseAuditQuery,searchAudit,exportAudit,auditFacets} from './audit-search.js';
 import {webhookContext} from './sealed.js';
@@ -104,7 +105,7 @@ api.addHook('onResponse',async(r,p)=>{const e=entryFor(r,p,rateLimitedLogged);if
 const assets=[['/console','admin.html','text/html; charset=utf-8'],['/console/admin.css','admin.css','text/css; charset=utf-8'],['/console/admin.js','admin.js','text/javascript; charset=utf-8']];
 for(const [path,file,type] of assets)api.get(path,async(r,p)=>p.header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'").type(type).send(await readFile(new URL('./static/'+file,import.meta.url),'utf8')));
 api.get('/',async(r,p)=>p.redirect('/console'));
-api.get('/admin/snapshot',{preHandler:admin},async(r)=>{const queries={tenants:'SELECT id,name,sandbox FROM tenants ORDER BY name,id',accounts:'SELECT tenant_id,id,label,active,consent_by,consent_reference,consent_at,revoked_by,revoked_at,erased_at,erased_by,erasure_reference,paused_at,paused_by,pause_reason,paused_until FROM accounts ORDER BY label,id',apps:'SELECT tenant_id,id,name,active,key_issued_at,revoked_by,revoked_at,webhook_url,webhook_secret_issued_at,webhook_previous_until,cardinality(allowed_ips)::int AS allowed_ip_count,max_scopes,key_last_used_at,CASE WHEN previous_key_until>now() THEN previous_key_until END AS previous_key_until,CASE WHEN previous_key_until>now() THEN previous_key_last_used_at END AS previous_key_last_used_at FROM apps ORDER BY name,id',grants:'SELECT tenant_id,account_id,app_id,scopes,active,expires_at,expired_at FROM grants ORDER BY tenant_id,account_id,app_id',audit:'SELECT tenant_id,actor,action,target,created_at FROM audit ORDER BY id DESC LIMIT 200',sessions:'SELECT tenant_id,account_id,status,imported_by,imported_at,checked_at FROM browser_sessions ORDER BY imported_at',submissions:'SELECT tenant_id,id,account_id,app_id,type,payload_hash,status,attempts,requested_at,approved_by,approved_at,error,created_at,updated_at,content_purged_at FROM submissions ORDER BY created_at DESC LIMIT 200',jobs:'SELECT tenant_id,id,account_id,app_id,kind,lookup,submission_id,status,requested_by,error,created_at,started_at,finished_at FROM jobs ORDER BY created_at DESC LIMIT 100'};const results=await Promise.all(Object.entries(queries).map(async([key,sql])=>{if(r.actor.role==='owner')return [key,(await db.query(sql)).rows];const col=key==='tenants'?'id':'tenant_id';const filtered=sql.replace(' ORDER BY ', ' WHERE '+col+'=$1 ORDER BY ');return [key,(await db.query(filtered,[r.actor.tenant_id])).rows];}));return Object.fromEntries(results);});
+api.get('/admin/snapshot',{preHandler:admin},async(r)=>{const queries={tenants:'SELECT id,name,sandbox,two_person,two_person_types,two_person_changed_by,two_person_changed_at FROM tenants ORDER BY name,id',accounts:'SELECT tenant_id,id,label,active,consent_by,consent_reference,consent_at,revoked_by,revoked_at,erased_at,erased_by,erasure_reference,paused_at,paused_by,pause_reason,paused_until FROM accounts ORDER BY label,id',apps:'SELECT tenant_id,id,name,active,key_issued_at,revoked_by,revoked_at,webhook_url,webhook_secret_issued_at,webhook_previous_until,cardinality(allowed_ips)::int AS allowed_ip_count,max_scopes,key_last_used_at,CASE WHEN previous_key_until>now() THEN previous_key_until END AS previous_key_until,CASE WHEN previous_key_until>now() THEN previous_key_last_used_at END AS previous_key_last_used_at FROM apps ORDER BY name,id',grants:'SELECT tenant_id,account_id,app_id,scopes,active,expires_at,expired_at FROM grants ORDER BY tenant_id,account_id,app_id',audit:'SELECT tenant_id,actor,action,target,created_at FROM audit ORDER BY id DESC LIMIT 200',sessions:'SELECT tenant_id,account_id,status,imported_by,imported_at,checked_at FROM browser_sessions ORDER BY imported_at',submissions:'SELECT tenant_id,id,account_id,app_id,type,payload_hash,status,attempts,requested_at,approved_by,approved_at,first_approved_by,first_approved_at,first_approved_attempt,error,created_at,updated_at,content_purged_at FROM submissions ORDER BY created_at DESC LIMIT 200',jobs:'SELECT tenant_id,id,account_id,app_id,kind,lookup,submission_id,status,requested_by,error,created_at,started_at,finished_at FROM jobs ORDER BY created_at DESC LIMIT 100'};const results=await Promise.all(Object.entries(queries).map(async([key,sql])=>{if(r.actor.role==='owner')return [key,(await db.query(sql)).rows];const col=key==='tenants'?'id':'tenant_id';const filtered=sql.replace(' ORDER BY ', ' WHERE '+col+'=$1 ORDER BY ');return [key,(await db.query(filtered,[r.actor.tenant_id])).rows];}));return Object.fromEntries(results);});
 api.get('/health',async()=>({status:'ok',liveAutomation:false}));
 // Readiness: process up and database reachable. Says nothing about the APAD portal (not connected).
 api.get('/ready',async(r,p)=>{try{await db.query('SELECT 1');return {status:'ready',database:'ok',liveAutomation:false};}catch{return p.code(503).send({status:'not_ready',database:'unreachable',liveAutomation:false});}});
@@ -395,8 +396,10 @@ api.post('/admin/batches/:id/cancel',{preHandler:write},async(r,p)=>{const {tena
 const submissionsEnabled=()=>process.env.SUBMISSIONS_ENABLED==='true';
 const IDEMPOTENCY=/^[A-Za-z0-9._:-]{8,100}$/,HASH=/^[0-9a-f]{64}$/;
 const SUB_ERRORS=new Set(['not_signed_in','no_session','navigation_blocked','job_timeout','portal_error','lease_expired','unreadable_response','not_found_on_portal','confirmed_by_reconciliation','integrity_check_failed','submissions_disabled','forbidden','account_not_active','account_revoked','worker_lost_before_submit','unknown_submission_type','payload_missing']);
-const subView=(x,{payload=false}={})=>({id:x.id,accountId:x.account_id,type:x.type,status:x.status,payloadHash:x.payload_hash,attempts:x.attempts,contentPurged:!!x.content_purged_at,error:x.error?(SUB_ERRORS.has(x.error)||/^[a-z_]{1,40}$/.test(x.error)?x.error:'portal_error'):null,createdAt:x.created_at,updatedAt:x.updated_at,
+const subView=(x,{payload=false,rule=null}={})=>({id:x.id,accountId:x.account_id,type:x.type,status:x.status,payloadHash:x.payload_hash,attempts:x.attempts,approvals:rule?approvalsView(x,rule):null,contentPurged:!!x.content_purged_at,error:x.error?(SUB_ERRORS.has(x.error)||/^[a-z_]{1,40}$/.test(x.error)?x.error:'portal_error'):null,createdAt:x.created_at,updatedAt:x.updated_at,
  receipt:x.receipt_ciphertext?JSON.parse(unseal(x.receipt_ciphertext,receiptContext(x.tenant_id,x.id))):null,...(payload?{payload:x.payload_ciphertext?JSON.parse(unseal(x.payload_ciphertext,submissionContext(x.tenant_id,x.id))):null}:{})});
+// The organisation's two-person approval rule (db/022.sql).
+const tenantRule=async(c,tenantId,lock=false)=>ruleOf((await c.query('SELECT two_person,two_person_types FROM tenants WHERE id=$1'+(lock?' FOR UPDATE':''),[tenantId])).rows[0]);
 // The client's submission, if it still holds one of the scopes on its account.
 async function clientSubmission(r,p,scopesNeeded){
  if(!uuid(r.params.id)){p.code(400).send({error:'invalid_request'});return null;}
@@ -427,7 +430,7 @@ api.post('/v1/accounts/:id/submissions',async(r,p)=>{const {id}=r.params;if(!uui
   await audit(c,app.tenant_id,'app:'+app.id,'submission.create',sid+' '+type+' '+hash);return {created:row};});
  if(typeof out==='string')return p.code(409).send({error:out});
  return out.created?p.code(201).send(subView(out.created)):subView(out.existing);});
-api.get('/v1/submissions/:id',async(r,p)=>{const x=await clientSubmission(r,p,['prepare','submit']);if(!x)return;return subView(x.sub);});
+api.get('/v1/submissions/:id',async(r,p)=>{const x=await clientSubmission(r,p,['prepare','submit']);if(!x)return;return subView(x.sub,{rule:await tenantRule(db,x.app.tenant_id)});});
 api.post('/v1/submissions/:id/request',async(r,p)=>{const x=await clientSubmission(r,p,['submit']);if(!x)return;
  const {payloadHash:h}=r.body||{};if(typeof h!=='string'||!HASH.test(h))return p.code(400).send({error:'invalid_request'});
  if(h!==x.sub.payload_hash)return p.code(409).send({error:'hash_mismatch'});
@@ -436,7 +439,7 @@ api.post('/v1/submissions/:id/request',async(r,p)=>{const x=await clientSubmissi
  const out=await transaction(async c=>{const q=await c.query("UPDATE submissions SET status='pending_approval',requested_at=now(),updated_at=now() WHERE id=$1 AND status='draft' RETURNING *",[x.sub.id]);if(!q.rowCount)return null;await audit(c,x.app.tenant_id,'app:'+x.app.id,'submission.request',x.sub.id);
   return {row:q.rows[0],usage:await countUsage(c,{tenantId:x.app.tenant_id,appId:x.app.id,accountId:x.sub.account_id,kind:'submission'})};}).catch(e=>e instanceof QuotaExceeded?e:Promise.reject(e));
  if(out instanceof QuotaExceeded)return quotaRefused(p,x.app,x.sub.account_id,out);
- if(!out)return p.code(409).send({error:'invalid_state',status:x.sub.status});quotaHeaders(p,out.usage);return subView(out.row);});
+ if(!out)return p.code(409).send({error:'invalid_state',status:x.sub.status});quotaHeaders(p,out.usage);return subView(out.row,{rule:await tenantRule(db,x.app.tenant_id)});});
 api.post('/v1/submissions/:id/cancel',async(r,p)=>{const x=await clientSubmission(r,p,['prepare','submit']);if(!x)return;
  const row=await transaction(async c=>{const q=await c.query("UPDATE submissions SET status='cancelled',error='cancelled_by_client',updated_at=now() WHERE id=$1 AND status IN ('draft','pending_approval') RETURNING *",[x.sub.id]);if(q.rowCount)await audit(c,x.app.tenant_id,'app:'+x.app.id,'submission.cancel',x.sub.id);return q.rows[0];});
  return row?subView(row):p.code(409).send({error:'invalid_state',status:x.sub.status});});
@@ -445,11 +448,11 @@ api.post('/v1/submissions/:id/cancel',async(r,p)=>{const x=await clientSubmissio
 api.get('/admin/submissions/:id',{preHandler:admin},async(r,p)=>{const tenantId=r.query?.tenantId;if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});if(!allowed(r.actor,tenantId))return p.code(403).send({error:'forbidden'});
  const sub=(await db.query('SELECT * FROM submissions WHERE tenant_id=$1 AND id=$2',[tenantId,r.params.id])).rows[0];if(!sub)return p.code(404).send({error:'not_found'});
  // The decrypted payload is shown only to people who could approve it (operators and owners), not viewers.
- const canApprove=allowed(r.actor,tenantId,true);
- return {...subView(sub,{payload:canApprove}),payloadHidden:!canApprove,appId:sub.app_id,idempotencyKey:sub.idempotency_key,approvedBy:sub.approved_by,approvedAt:sub.approved_at,requestedAt:sub.requested_at};});
+ const canApprove=allowed(r.actor,tenantId,true),first=firstApproval(sub),rule=await tenantRule(db,tenantId),view=subView(sub,{payload:canApprove,rule});
+ return {...view,approvals:view.approvals&&{...view.approvals,firstBy:first&&view.approvals.required===2?first.by:null,firstAt:first&&view.approvals.required===2?first.at:null},payloadHidden:!canApprove,appId:sub.app_id,idempotencyKey:sub.idempotency_key,approvedBy:sub.approved_by,approvedAt:sub.approved_at,requestedAt:sub.requested_at};});
 // Approval of the exact payload (by hash), in one transaction, queueing the submit job. Returns {jobId}
 // or an error code. by is who approved: a named console user, or for a sandbox only, the sandbox client.
-async function approveSubmission({tenantId,id,hash:h,by}){
+async function approveSubmission({tenantId,id,hash:h,by,oneStep=false}){
  return transaction(async c=>{
   const sub=(await c.query('SELECT * FROM submissions WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[tenantId,id])).rows[0];if(!sub)return 'not_found';
   if(!['pending_approval','not_submitted'].includes(sub.status))return 'invalid_state';
@@ -460,13 +463,26 @@ async function approveSubmission({tenantId,id,hash:h,by}){
   if(!permits(g,'submit'))return 'client_not_permitted';
   const sess=(await c.query('SELECT status FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2',[tenantId,sub.account_id])).rows[0];
   if(!sess)return 'no_session';if(sess.status==='needs_reauth')return 'needs_reauth';
+  // Two-person approval: the first approval is recorded and nothing is queued. A first approval counts
+  // only while the person who gave it can still approve for this organisation.
+  let first=null;
+  if(!oneStep&&needsTwo(await tenantRule(c,tenantId),sub.type)){
+   const f=firstApproval(sub);
+   const valid=f&&(await c.query("SELECT 1 FROM console_users WHERE username=$1 AND active AND (role='owner' OR (role='operator' AND tenant_id=$2))",[f.by,tenantId])).rowCount===1;
+   if(valid&&f.by===by)return 'same_approver';
+   if(!valid){
+    await c.query('UPDATE submissions SET first_approved_by=$3,first_approved_at=now(),first_approved_attempt=attempts,updated_at=now() WHERE tenant_id=$1 AND id=$2',[tenantId,sub.id,by]);
+    await audit(c,tenantId,by,'submission.approve_first',sub.id+' '+h);return {firstApproval:true};
+   }
+   first=f.by;
+  }
   await c.query("UPDATE submissions SET status='approved',approved_by=$3,approved_at=now(),approved_hash=$4,attempts=attempts+1,error=NULL,updated_at=now() WHERE tenant_id=$1 AND id=$2",[tenantId,sub.id,by,h]);
   const jobId=await enqueue(c,{tenantId,accountId:sub.account_id,appId:sub.app_id,kind:'submit',requestedBy:by,submissionId:sub.id});
   if(!jobId)throw Object.assign(Error('queue_full'),{queueFull:true});
-  await audit(c,tenantId,by,'submission.approve',sub.id+' '+h);return {jobId};
+  await audit(c,tenantId,by,'submission.approve',sub.id+' '+h+(first?' first='+first:''));return {jobId};
  }).catch(e=>{if(e.queueFull)return 'queue_full';throw e;});
 }
-const approved=(p,out)=>typeof out==='string'?p.code(out==='not_found'?404:out==='queue_full'?429:409).send({error:out}):p.code(202).send(out);
+const approved=(p,out)=>typeof out==='string'?p.code(out==='not_found'?404:out==='queue_full'?429:409).send({error:out}):out.firstApproval?p.code(200).send({approvals:{required:2,given:1}}):p.code(202).send(out);
 api.post('/admin/submissions/:id/approve',{preHandler:write},async(r,p)=>{const {tenantId,payloadHash:h}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id)||typeof h!=='string'||!HASH.test(h))return p.code(400).send({error:'invalid_request'});
  // A named person, not the shared bootstrap token, approves.
  if(!r.actor.id)return p.code(403).send({error:'named_user_required'});
@@ -476,6 +492,16 @@ api.post('/admin/submissions/:id/approve',{preHandler:write},async(r,p)=>{const 
 api.post('/admin/submissions/:id/decline',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});
  const ok=await transaction(async c=>{const q=await c.query("UPDATE submissions SET status='declined',error='declined',updated_at=now() WHERE tenant_id=$1 AND id=$2 AND status IN ('pending_approval','not_submitted') RETURNING id",[tenantId,r.params.id]);if(q.rowCount)await audit(c,tenantId,r.actor.username,'submission.decline',r.params.id);return q.rowCount===1;});
  return ok?{ok:true}:p.code(409).send({error:'invalid_state'});});
+// The organisation's two-person approval rule. Operators may turn it on or widen it; narrowing it or
+// turning it off needs a gateway owner (src/two-person.js).
+api.put('/admin/approval-rule',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId))return p.code(400).send({error:'invalid_request'});
+ const next=parseRule(r.body);if(next.error)return p.code(400).send(next);
+ const out=await transaction(async c=>{if(!(await c.query('SELECT 1 FROM tenants WHERE id=$1',[tenantId])).rowCount)return 'not_found';const old=await tenantRule(c,tenantId,true);
+  if(loosens(old,next)&&r.actor.role!=='owner')return 'owner_required';
+  if(describeRule(old)===describeRule(next))return {rule:next,changed:false};
+  await c.query('UPDATE tenants SET two_person=$2,two_person_types=$3,two_person_changed_by=$4,two_person_changed_at=now() WHERE id=$1',[tenantId,next.twoPerson,next.types,r.actor.username]);
+  await audit(c,tenantId,r.actor.username,'tenant.approval_rule',describeRule(next));return {rule:next,changed:true};});
+ if(out==='not_found')return p.code(404).send({error:out});if(out==='owner_required')return p.code(403).send({error:out});return {...out.rule,changed:out.changed};});
 // Searches the portal for an uncertain submission (read-only). Never resends it.
 api.post('/admin/submissions/:id/reconcile',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});if(!adapterFor(await isSandbox(tenantId)))return p.code(503).send({error:'portal_adapter_not_enabled'});
  const out=await transaction(async c=>{const sub=(await c.query('SELECT account_id,status FROM submissions WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[tenantId,r.params.id])).rows[0];if(!sub)return 'not_found';if(sub.status!=='uncertain')return 'invalid_state';
@@ -496,7 +522,7 @@ api.post('/v1/sandbox/accounts/:id/sign-in',async(r,p)=>{if(!uuid(r.params.id))r
 // Approve the client's own submission, as an operator would. Sandbox only: live submissions always need a named person.
 api.post('/v1/sandbox/submissions/:id/approve',async(r,p)=>{const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});if(!app.sandbox)return p.code(404).send({error:'not_found'});
  const x=await clientSubmission(r,p,['submit']);if(!x)return;const {payloadHash:h}=r.body||{};if(typeof h!=='string'||!HASH.test(h))return p.code(400).send({error:'invalid_request'});
- return approved(p,await approveSubmission({tenantId:app.tenant_id,id:x.sub.id,hash:h,by:'app:'+app.id}));});
+ return approved(p,await approveSubmission({tenantId:app.tenant_id,id:x.sub.id,hash:h,by:'app:'+app.id,oneStep:true}));});
 api.post('/admin/accounts/:id/sandbox/sign-in',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});if(!(await isSandbox(tenantId)))return p.code(404).send({error:'not_found'});
  return (await sandboxSignIn(tenantId,r.params.id.toLowerCase(),r.actor.username))?{status:'valid'}:p.code(409).send({error:'not_active'});});
 
