@@ -61,6 +61,9 @@ export class GetApadClient{
  /** Accounts assigned to this client, with the permissions it holds on each. */
  /** This client's lookups and submission requests this month, with the headroom left under the quotas that apply. */
  getUsage(){return this.request('GET','/v1/usage');}
+ /** This client's own request log, newest first: {requests, next}. Pass next as before for older entries. */
+ listRequests({limit,before,outcome,error}={}){const q=new URLSearchParams(Object.entries({limit,before,outcome,error}).filter(([,v])=>v!==undefined&&v!==null).map(([k,v])=>[k,String(v)])).toString();
+  return this.request('GET','/v1/requests'+(q?'?'+q:''));}
  listAccounts(){return this.request('GET','/v1/accounts');}
  /** Lookup types the gateway offers, with input and output schemas. */
  listLookups(){return this.request('GET','/v1/lookups');}

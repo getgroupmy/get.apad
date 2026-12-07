@@ -31,6 +31,8 @@
   form.inline { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
   form.inline label { margin:0; }
   form.inline input { width:auto; min-width:180px; }
+  form.inline select { width:auto; min-width:160px; }
+  form.inline .pair { display:inline-flex; align-items:center; gap:8px; }
   h2.gap { margin-top:28px; }
   meter { width:90px; height:10px; vertical-align:middle; margin-right:8px; }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:12px; }

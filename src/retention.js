@@ -3,19 +3,19 @@
 // The purge runs on every API instance (housekeeping), one instance at a time, and can be started for one
 // organisation from the console. It only clears or deletes data whose period has passed and whose work
 // has ended: lookup inputs and results, payloads and receipts of submissions in a final status, ended
-// bulk lookups and finished webhook deliveries. It never touches the audit log or usage counts.
+// bulk lookups, finished webhook deliveries and API request log entries. It never touches the audit log or usage counts.
 import {cancelBatch} from './batches.js';
 
 const num=(v,d)=>{const n=Number(v);return Number.isInteger(n)&&n>0?n:d;};
-export const FIELDS={jobDataHours:'job_data_hours',submissionContentDays:'submission_content_days',batchDays:'batch_days',webhookDays:'webhook_days'};
-export const LIMITS={jobDataHours:[1,2160],submissionContentDays:[1,3650],batchDays:[1,3650],webhookDays:[1,365]};
+export const FIELDS={jobDataHours:'job_data_hours',submissionContentDays:'submission_content_days',batchDays:'batch_days',webhookDays:'webhook_days',requestLogDays:'request_log_days'};
+export const LIMITS={jobDataHours:[1,2160],submissionContentDays:[1,3650],batchDays:[1,3650],webhookDays:[1,365],requestLogDays:[1,365]};
 // Gateway defaults, from the environment.
 export const defaults=(env=process.env)=>({jobDataHours:num(env.JOB_RESULT_TTL_HOURS,24),submissionContentDays:num(env.SUBMISSION_RETENTION_DAYS,90),
- batchDays:num(env.BATCH_RETENTION_DAYS,90),webhookDays:num(env.WEBHOOK_RETENTION_DAYS,30)});
+ batchDays:num(env.BATCH_RETENTION_DAYS,90),webhookDays:num(env.WEBHOOK_RETENTION_DAYS,30),requestLogDays:num(env.REQUEST_LOG_RETENTION_DAYS,30)});
 // A submission in one of these will not change again, except not_submitted, which only a new human
 // approval can resend (refused once its payload is gone).
 export const FINAL_SUBMISSION=['submitted','rejected','not_submitted','declined','cancelled'];
-const CATEGORIES=['jobData','submissionContent','batches','webhookDeliveries'];
+const CATEGORIES=['jobData','submissionContent','batches','webhookDeliveries','requestLog'];
 
 /** One organisation's settings: {defaults, overrides (null = default), effective, updatedBy, updatedAt, lastPurgeAt, lastPurge}. */
 export async function policyFor(db,tenantId,env=process.env){
@@ -45,6 +45,8 @@ async function purgeIn(c,tenantId,d){
  out.batches=due.length?await deleteBatches(c,due):{};
  out.webhookDeliveries=await byTenant(c,`DELETE FROM webhook_deliveries w USING ${POLICY} WHERE w.tenant_id=t.id AND ($2::uuid IS NULL OR t.id=$2)
   AND w.status<>'pending' AND w.created_at<=now()-make_interval(days=>coalesce(r.webhook_days,$1)) RETURNING w.tenant_id`,[d.webhookDays,one]);
+ out.requestLog=await byTenant(c,`DELETE FROM api_requests q USING ${POLICY} WHERE q.tenant_id=t.id AND ($2::uuid IS NULL OR t.id=$2)
+  AND q.at<=now()-make_interval(days=>coalesce(r.request_log_days,$1)) RETURNING q.tenant_id`,[d.requestLogDays,one]);
  return out;
 }
 

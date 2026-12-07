@@ -108,6 +108,14 @@ after `timeoutMs` (default 30 s).
 outside it (as the gateway sees it). It is not retried: ask an administrator to add the server's
 address, or check that the request leaves from the expected server.
 
+## Request log
+
+`listRequests({limit, before, outcome, error})` returns this client's own recent requests, newest
+first: route pattern, the id in the path, status, error code, address, which key was used and how long
+it took. Bodies, query strings, plates and keys are never logged. Use it to find out why requests were
+refused, for example `await apad.listRequests({outcome: 'errors'})`. Pass `next` as `before` for older
+entries. Every error also carries `requestId` (`X-Request-Id`), which matches the log entry.
+
 ## Key rotation
 
 When an administrator rotates the key with an overlap, the old key keeps working for a while (up to

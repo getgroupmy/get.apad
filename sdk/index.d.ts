@@ -57,6 +57,8 @@ export declare class GetApadClient {
   constructor(options: { baseUrl: string; apiKey: string; fetch?: typeof fetch; maxRetries?: number; timeoutMs?: number });
   listAccounts(): Promise<Account[]>;
   getUsage(): Promise<Usage>;
+  /** This client's own request log (no bodies or keys), newest first. */
+  listRequests(opts?: { limit?: number; before?: string; outcome?: 'all' | 'errors' | 'ok'; error?: string }): Promise<{ requests: RequestLogEntry[]; next: string | null }>;
   listLookups(): Promise<LookupType[]>;
   lookup(accountId: string, type: string, input: Record<string, unknown>): Promise<{ jobId: string; status: 'queued' }>;
   getJob(jobId: string): Promise<Job>;
@@ -99,3 +101,20 @@ export declare function verifyWebhook(
   secrets: string | string[],
   opts?: { toleranceSec?: number; now?: number }
 ): WebhookEvent;
+
+export interface RequestLogEntry {
+  id: string;
+  at: string;
+  method: string;
+  /** Route pattern, e.g. /v1/accounts/:id/lookup. */
+  route: string;
+  resourceId: string | null;
+  status: number;
+  error: string | null;
+  address: string | null;
+  /** 'previous' while the old key of a rotation overlap was used. */
+  key: 'current' | 'previous';
+  durationMs: number;
+  /** Matches the X-Request-Id response header. */
+  requestId: string;
+}
