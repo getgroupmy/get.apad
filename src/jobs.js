@@ -30,7 +30,7 @@ export async function stillAllowed(db,job){
  const scope=JOB_SCOPE[job.kind];
  if(job.app_id){
   if(!scope)return 'forbidden';
-  const g=await db.query('SELECT g.*,(a.active AND a.consent_at IS NOT NULL) AS account_active,s.active AS app_active,s.max_scopes FROM grants g JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id JOIN apps s ON s.tenant_id=g.tenant_id AND s.id=g.app_id WHERE g.tenant_id=$1 AND g.account_id=$2 AND g.app_id=$3',[job.tenant_id,job.account_id,job.app_id]);
+  const g=await db.query('SELECT g.*,(a.active AND a.consent_at IS NOT NULL) AS account_active,s.active AS app_active,s.max_scopes,(g.expires_at IS NULL OR g.expires_at>now()) AS unexpired FROM grants g JOIN accounts a ON a.tenant_id=g.tenant_id AND a.id=g.account_id JOIN apps s ON s.tenant_id=g.tenant_id AND s.id=g.app_id WHERE g.tenant_id=$1 AND g.account_id=$2 AND g.app_id=$3',[job.tenant_id,job.account_id,job.app_id]);
   if(!permits(g.rows[0],scope))return 'forbidden';
  }
  return null;

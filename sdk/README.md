@@ -12,7 +12,7 @@ the test portal's lookup types (`fixture.record`, `fixture.vehicle`) and submiss
 import {GetApadClient} from './sdk/index.js';
 
 const apad = new GetApadClient({baseUrl: 'https://gateway.example.org', apiKey: process.env.GETAPAD_KEY});
-const [account] = await apad.listAccounts();          // accounts this key has any grant on, with permissions
+const [account] = await apad.listAccounts();          // accounts this key has any grant on, with permissions and expiresAt (when access ends, or null)
 const job = await apad.lookupAndWait(account.id, 'fixture.record', {reference: 'ABC-123'});
 if (job.status === 'succeeded') console.log(job.result);
 ```

@@ -45,6 +45,8 @@ From outside, it cannot report its own database or every instance being down, so
 
 Also keep the audit head from `GET /admin/audit/verify` outside the system now and then (docs/ADMIN.md).
 
+Before db/020.sql, two audit records written at the same moment could be chained out of id order, and verification then reported the chain broken at the first of them although nothing was changed. If a gateway that ran an earlier version reports `brokenAt`, compare that record with the one after it: when the record with the higher id links to the record before the reported one and was written within milliseconds, it was this race, not tampering. Records written since db/020.sql are chained in id order.
+
 ## Backups
 
 ```
