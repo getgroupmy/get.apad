@@ -22,7 +22,7 @@ export const atLeast=(severity,min)=>RANK[severity]>=RANK[min];
 export const EVENT_KINDS=['batch_stopped'];
 // Where an alert's subject points in the console.
 export const KINDS={session_needs_reauth:'accounts',lookup_failures:'accounts',batch_stopped:'activity',submission_uncertain:'submissions',
- approvals_waiting:'submissions',queue_stalled:'activity',worker_down:'overview',webhook_failing:'clients',key_ip_refused:'clients',quota_near:'usage',quota_reached:'usage'};
+ approvals_waiting:'submissions',queue_stalled:'activity',worker_down:'overview',webhook_failing:'clients',key_ip_refused:'clients',old_key_in_use:'clients',quota_near:'usage',quota_reached:'usage'};
 const MAX_ATTEMPTS=8;
 
 const pos=(v,d)=>{const n=Number(v);return Number.isFinite(n)&&n>0?n:d;};
@@ -66,6 +66,11 @@ async function conditions(c,{portalEnabled,t}){
  add(await q(`SELECT f.tenant_id,f.app_id,count(*)::int AS addresses,max(f.last_at) AS last_at,(array_agg(host(f.address) ORDER BY f.last_at DESC))[1] AS latest
   FROM app_ip_refusals f JOIN apps s ON s.tenant_id=f.tenant_id AND s.id=f.app_id WHERE s.active AND f.last_at>now()-interval '24 hours' GROUP BY 1,2`),
   'key_ip_refused','warning',r=>r.app_id,r=>({appId:r.app_id,addresses:r.addresses,latest:r.latest,lastAt:r.last_at}));
+ // A rotation overlap ending within 24 hours while the old key was still used in the last hour: the client
+ // has not switched to its new key and will stop working when the old one ends (db/014.sql).
+ add(await q(`SELECT tenant_id,id AS app_id,previous_key_until,previous_key_last_used_at FROM apps WHERE active AND previous_key_until>now()
+  AND previous_key_until<now()+interval '24 hours' AND previous_key_last_used_at>now()-interval '1 hour'`),
+  'old_key_in_use','warning',r=>r.app_id,r=>({appId:r.app_id,until:r.previous_key_until,lastUsedAt:r.previous_key_last_used_at}));
  // Quotas: usage is counted at every level a quota can apply to (src/usage.js), so each quota's count
  // this month is the usage row with the same client and account.
  add(await q(`SELECT q.tenant_id,q.kind,q.app_id,q.account_id,q.monthly_limit AS lim,COALESCE(u.count,0)::int AS used FROM quotas q
@@ -154,6 +159,8 @@ export function describe(a,n={accounts:{},apps:{}},at=a.resolved_at?new Date(a.r
   case 'worker_down':return s.lastSeenAt?`No portal worker has been seen for ${ago(s.lastSeenAt)}.`:'No portal worker has run yet.';
   case 'webhook_failing':return `Webhook deliveries to ${app} are failing (${s.failed} failed in the last 24 hours).`;
   case 'key_ip_refused':return `The key of ${app} was used from ${s.addresses===1?'an address':s.addresses+' addresses'} outside its IP allowlist in the last 24 hours (latest ${s.latest}, ${ago(s.lastAt)==='0 min'?'just now':ago(s.lastAt)+' ago'}). If its servers have not moved, rotate the key.`;
+  case 'old_key_in_use':{const mins=Math.max(0,Math.ceil((new Date(s.until).getTime()-at)/60000)),h=Math.floor(mins/60),m=mins%60;
+   return `The ${app} still uses its old key, which stops working in ${[h&&h+' h',(m||!h)&&m+' min'].filter(Boolean).join(' ')}. Give the client its new key, or rotate again with a longer overlap.`;}
   case 'quota_near':case 'quota_reached':{
    const scope=s.appId===ALL?(s.accountId===ALL?'the organisation':acct):(s.accountId===ALL?app:`${app} on ${acct}`);
    return `${s.used} of ${s.limit} ${s.kind} quota used this month for ${scope}${a.kind==='quota_reached'?': new requests are refused':''}.`;}

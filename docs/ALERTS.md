@@ -16,6 +16,7 @@ alerts in the console (**Overview → Alerts**) and can have them sent to one ad
 | `worker_down` | critical | the portal adapter is enabled and no worker has been seen for 120 seconds. Gateway-wide: every organisation sees it | a worker is seen |
 | `webhook_failing` | warning | at least 3 deliveries to one API client's webhook failed in 24 hours, with none delivered since | a delivery succeeds, or the failures age out |
 | `key_ip_refused` | warning | an API client's key was used from an address outside its IP allowlist in the last 24 hours (docs/API.md) | 24 hours pass with no further refusal, or the client is revoked |
+| `old_key_in_use` | warning | an API client's old key, kept working after a rotation, was used in the last hour and stops working within 24 hours (docs/API.md) | the client stops using it for an hour, the old key ends, or the client is revoked |
 | `quota_near` | warning | a monthly quota is at least 90% used | the month resets, the limit is raised, or it is reached |
 | `quota_reached` | critical | a monthly quota is used up: new requests are refused | the month resets or the limit is raised |
 

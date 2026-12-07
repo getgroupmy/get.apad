@@ -10,7 +10,7 @@ Admin routes use Authorization: Bearer with ADMIN_TOKEN or a console session tok
 - POST /admin/accounts {tenantId,label,username,password,consent:true,consentReference} (stores encrypted credentials and a consent record; does not verify login). Without consent the request is refused with consent_required.
 - POST /admin/accounts/:id/revoke {tenantId} withdraws the account: credentials are wiped, its assignments end and it cannot be re-enabled.
 - POST /admin/apps {tenantId,name} (returns one-time API key)
-- POST /admin/apps/:id/rotate {tenantId} returns a new one-time key; the old key stops working immediately.
+- POST /admin/apps/:id/rotate {tenantId,overlapHours?} returns {key,previousKeyValidUntil}: a new one-time key. Without overlapHours (or 0) the old key stops working immediately; with 1 to 168 it keeps working that long as the old key (400 invalid_overlap otherwise). Every rotation ends any earlier old key. POST /admin/apps/:id/end-previous-key {tenantId} ends the old key now (404 when there is none). See "Key rotation" below.
 - POST /admin/apps/:id/revoke {tenantId} disables the client and its key permanently.
 - PUT /admin/grants {tenantId,accountId,appId,permissions:["lookup","prepare","submit"],active:true} (409 not_active for a revoked account or client, or an account without consent)
 - PUT /admin/grants/batch {tenantId,changes:[{accountId,appId,permissions}]} applies up to 500 changes in one transaction; empty permissions end an assignment. Any invalid change rejects the whole batch (400 invalid_grant, 404 not_found outside the tenant, 409 not_active for new access to a revoked or unconsented account or a revoked client).
@@ -46,3 +46,10 @@ An API client can be limited to the addresses its servers use, so a key that lea
 - The address is the one the gateway sees: the connection's address, or behind a proxy the client address the proxy reports when TRUST_PROXY is set (docs/OPERATIONS.md). Set TRUST_PROXY before using allowlists behind a proxy, or every client appears to come from the proxy. IPv4 clients reaching an IPv6 socket (::ffff:a.b.c.d) are matched against IPv4 ranges.
 - Each refused address is recorded per client (first and last time, count; up to 1000 addresses per client, kept 30 days after last use) and shown in the console. The first refusal in an hour is audited as `app.ip_refused`; changes to the list are audited as `app.ip_allowlist`.
 - While a client has refusals from the last 24 hours, a warning alert `key_ip_refused` is open (docs/ALERTS.md). It means the key is known somewhere it should not be, or the client's servers moved; if they did not, rotate the key.
+
+## Key rotation
+Rotating a client's key with an overlap lets the client switch to the new key without stopping.
+- During the overlap both keys work. Responses to the old key carry `X-GetApad-Key-Expires` (ISO time), which the SDK exposes as `keyExpiresAt`.
+- The gateway records when each key was last used (to the minute), and the console shows it, so you can see when the client has switched and end the old key early.
+- A warning alert `old_key_in_use` opens when the old key was used in the last hour and stops working within 24 hours (docs/ALERTS.md).
+- Revoking the client ends both keys. Housekeeping clears an old key once it has expired. Rotations are audited as `app.rotate_key` (with the overlap), early ends as `app.end_previous_key`.

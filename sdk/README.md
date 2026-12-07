@@ -108,6 +108,18 @@ after `timeoutMs` (default 30 s).
 outside it (as the gateway sees it). It is not retried: ask an administrator to add the server's
 address, or check that the request leaves from the expected server.
 
+## Key rotation
+
+When an administrator rotates the key with an overlap, the old key keeps working for a while (up to
+7 days) and every response to it carries `X-GetApad-Key-Expires`. The client exposes this as
+`keyExpiresAt` (a `Date`, or `null` with a current key). Check it after a request and switch to the new
+key before then:
+
+```js
+await apad.listAccounts();
+if (apad.keyExpiresAt) log.warn(`API key stops working at ${apad.keyExpiresAt.toISOString()}`);
+```
+
 ## Webhooks
 
 ```js

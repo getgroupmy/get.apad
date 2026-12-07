@@ -39,6 +39,7 @@ export class GetApadClient{
   this.baseUrl=u.href.replace(/\/$/,'');this.fetch=f;this.maxRetries=maxRetries;this.timeoutMs=timeoutMs;
   // Kept out of enumerable properties so logging the client object does not print the key.
   Object.defineProperty(this,'apiKey',{value:apiKey,enumerable:false});
+  this.keyExpiresAt=null;
  }
 
  // 429 means the gateway did not act on the request, so it is always safe to repeat; the client waits
@@ -46,6 +47,8 @@ export class GetApadClient{
  async request(method,path,body,{text=false}={}){
   for(let attempt=0;;attempt++){
    const r=await this.fetch(this.baseUrl+path,{method,headers:{Authorization:'Bearer '+this.apiKey,Accept:text?'text/csv':'application/json',...(body!==undefined?{'Content-Type':'application/json'}:{})},body:body!==undefined?JSON.stringify(body):undefined,signal:AbortSignal.timeout(this.timeoutMs)});
+   // Set while this key is the old key of a rotation overlap: the time it stops working.
+   const expires=r.headers.get('x-getapad-key-expires');this.keyExpiresAt=expires?new Date(expires):null;
    if(r.ok&&text)return r.text();
    let data=null;try{data=await r.json();}catch{}
    if(r.ok)return data;
