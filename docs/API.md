@@ -9,10 +9,11 @@ Admin routes use Authorization: Bearer with ADMIN_TOKEN or a console session tok
 - POST /admin/tenants {name}
 - POST /admin/accounts {tenantId,label,username,password,consent:true,consentReference} (stores encrypted credentials and a consent record; does not verify login). Without consent the request is refused with consent_required.
 - POST /admin/accounts/:id/revoke {tenantId} withdraws the account: credentials are wiped, its assignments end and it cannot be re-enabled.
-- POST /admin/apps {tenantId,name} (returns one-time API key)
+- POST /admin/apps {tenantId,name,maxScopes?} returns {id,key,maxScopes}: the one-time API key, and the client's permission limit (default all three; 400 invalid_limit). See "Permission limits" below.
+- PUT /admin/apps/:id/limits {tenantId,maxScopes:["lookup"]} changes the limit (at least one permission) and returns {maxScopes,reducedAssignments,endedAssignments}.
 - POST /admin/apps/:id/rotate {tenantId,overlapHours?} returns {key,previousKeyValidUntil}: a new one-time key. Without overlapHours (or 0) the old key stops working immediately; with 1 to 168 it keeps working that long as the old key (400 invalid_overlap otherwise). Every rotation ends any earlier old key. POST /admin/apps/:id/end-previous-key {tenantId} ends the old key now (404 when there is none). See "Key rotation" below.
 - POST /admin/apps/:id/revoke {tenantId} disables the client and its key permanently.
-- PUT /admin/grants {tenantId,accountId,appId,permissions:["lookup","prepare","submit"],active:true} (409 not_active for a revoked account or client, or an account without consent)
+- PUT /admin/grants {tenantId,accountId,appId,permissions:["lookup","prepare","submit"],active:true} (409 not_active for a revoked account or client, or an account without consent; 409 exceeds_client_limit with {appId,allowed} when permissions go beyond the client's limit)
 - PUT /admin/grants/batch {tenantId,changes:[{accountId,appId,permissions}]} applies up to 500 changes in one transaction; empty permissions end an assignment. Any invalid change rejects the whole batch (400 invalid_grant, 404 not_found outside the tenant, 409 not_active for new access to a revoked or unconsented account or a revoked client).
 - Request log: GET /admin/requests?tenantId&appId?&outcome=all|errors|ok&error?&limit?(1-200, default 50)&before? returns {requests,next}. See "Request log" below.
 - IP allowlists: PUT /admin/apps/:id/ip-allowlist {tenantId,ranges:["203.0.113.7","198.51.100.0/24","2001:db8::/48"]} (at most 50; [] removes the restriction; 400 invalid_range with the entry, too_many_ranges) returns the stored ranges, normalised to their network address. GET …/ip-allowlist?tenantId= returns {ranges,refusals,maxRanges}, with the 25 most recently refused addresses and their counts. See "IP allowlists" below.
@@ -61,3 +62,10 @@ Every /v1 request whose key belongs to an API client is logged once answered, so
 - Requests with no key or an unknown key are not logged: they cannot be tied to an organisation. Rate-limited requests are logged at most once a minute per client.
 - A client reads its own entries with GET /v1/requests (OpenAPI `listRequests`, SDK `listRequests`); administrators read every client's in the console (Activity → API requests) or with GET /admin/requests.
 - Entries are deleted after the organisation's request log period: 30 days by default (`REQUEST_LOG_RETENTION_DAYS`), 1 to 365 days per organisation (`requestLogDays`, docs/RETENTION.md).
+
+## Permission limits
+Each API client has a permission limit: the most it may ever be allowed to do (`lookup`, `prepare`, `submit`; all three by default). A reporting or read-only client can be limited to `lookup`, so it can never be given submission access by mistake.
+- An assignment (PUT /admin/grants, PUT /admin/grants/batch) that would go beyond the limit is refused with 409 `exceeds_client_limit`. The database refuses it too (db/016.sql).
+- Lowering a limit removes the dropped permissions from all of the client's assignments in the same transaction; an assignment left with none ends. The response says how many were reduced and ended, and the change is audited as `app.limit`.
+- Every request and every job checks the limit again when it runs, with the assignment: work a client queued before its limit was lowered is refused (`forbidden`, or `client_not_permitted` when a submission is approved).
+- GET /v1/accounts lists only the permissions within the limit.
