@@ -14,6 +14,7 @@ Admin routes use Authorization: Bearer with ADMIN_TOKEN or a console session tok
 - POST /admin/apps/:id/revoke {tenantId} disables the client and its key permanently.
 - PUT /admin/grants {tenantId,accountId,appId,permissions:["lookup","prepare","submit"],active:true} (409 not_active for a revoked account or client, or an account without consent)
 - PUT /admin/grants/batch {tenantId,changes:[{accountId,appId,permissions}]} applies up to 500 changes in one transaction; empty permissions end an assignment. Any invalid change rejects the whole batch (400 invalid_grant, 404 not_found outside the tenant, 409 not_active for new access to a revoked or unconsented account or a revoked client).
+- IP allowlists: PUT /admin/apps/:id/ip-allowlist {tenantId,ranges:["203.0.113.7","198.51.100.0/24","2001:db8::/48"]} (at most 50; [] removes the restriction; 400 invalid_range with the entry, too_many_ranges) returns the stored ranges, normalised to their network address. GET …/ip-allowlist?tenantId= returns {ranges,refusals,maxRanges}, with the 25 most recently refused addresses and their counts. See "IP allowlists" below.
 - Webhooks: PUT /admin/apps/:id/webhook {tenantId,url}, POST …/webhook/rotate, …/webhook/test, …/webhook/remove {tenantId}, GET …/webhook?tenantId=. See docs/WEBHOOKS.md.
 - Data retention: GET /admin/retention?tenantId, PUT /admin/retention {tenantId,jobDataHours?,submissionContentDays?,batchDays?,webhookDays?} (null = gateway default), POST /admin/retention/run {tenantId}. Erasure of a revoked account: POST /admin/accounts/:id/erase {tenantId,reference} (409 not_revoked, already_erased, work_in_progress). See docs/RETENTION.md.
 - Sandbox: POST /admin/tenants {name,sandbox:true} creates a sandbox organisation (fixed at creation); its accounts are created with {tenantId,label} only, its keys start sbx_, and POST /admin/accounts/:id/sandbox/sign-in {tenantId} signs a test account in again. Clients with sandbox keys also have POST /v1/sandbox/submissions/:id/approve and POST /v1/sandbox/accounts/:id/sign-in. See docs/SANDBOX.md.
@@ -38,3 +39,10 @@ For Compose set POSTGRES_PASSWORD and DATABASE_URL with hostname db and matching
 The server applies db/*.sql in order at startup; every file is idempotent.
 
 Portal sessions, the worker and manual re-authentication: see docs/PORTAL.md.
+
+## IP allowlists
+An API client can be limited to the addresses its servers use, so a key that leaks cannot be used from anywhere else. With an empty list (the default) the key works from any address; sandbox clients usually keep it that way.
+- The check runs on every /v1 request, after the rate limits and before the route: a key used from an address outside a non-empty list gets 403 `ip_not_allowed` and nothing else happens. The response does not say which addresses are allowed.
+- The address is the one the gateway sees: the connection's address, or behind a proxy the client address the proxy reports when TRUST_PROXY is set (docs/OPERATIONS.md). Set TRUST_PROXY before using allowlists behind a proxy, or every client appears to come from the proxy. IPv4 clients reaching an IPv6 socket (::ffff:a.b.c.d) are matched against IPv4 ranges.
+- Each refused address is recorded per client (first and last time, count; up to 1000 addresses per client, kept 30 days after last use) and shown in the console. The first refusal in an hour is audited as `app.ip_refused`; changes to the list are audited as `app.ip_allowlist`.
+- While a client has refusals from the last 24 hours, a warning alert `key_ip_refused` is open (docs/ALERTS.md). It means the key is known somewhere it should not be, or the client's servers moved; if they did not, rotate the key.
