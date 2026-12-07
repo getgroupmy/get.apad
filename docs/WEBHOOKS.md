@@ -20,6 +20,7 @@ POST <your URL>
 Content-Type: application/json
 X-GetApad-Event: submission.updated
 X-GetApad-Delivery: 0b6c…              same on every retry of this notice
+X-GetApad-Replay: 1                    only when the notice was sent again on request (see Replays)
 X-GetApad-Signature: t=1796540000,v1=<hex>[,v1=<hex>]
 
 {"id":"0b6c…","event":"submission.updated","createdAt":"…","data":{…}}
@@ -58,6 +59,16 @@ In the console: **API clients → Webhook**. Or through the admin API (operators
 - `POST /admin/apps/:id/webhook/remove {tenantId}` stops notices, deletes both secrets and fails anything still pending.
 - `GET /admin/apps/:id/webhook?tenantId=` shows the URL, when the secret was issued, the rotation window and the last 25 deliveries (viewers included). Secrets are never returned here.
 
-Secrets are stored sealed with VAULT_KEY. Every change is in the audit log (`webhook.set`, `webhook.rotate_secret`, `webhook.test`, `webhook.remove`).
+## Replays
+
+If a receiver was down long enough for notices to run out of attempts, they can be sent again instead of the client polling everything.
+
+- A delivered or failed notice can be replayed; one still pending cannot (409 `invalid_state`). A replay puts it back in the queue with a fresh set of 8 attempts. It keeps its id, event and data, is signed with the current secret(s) at sending time, and carries `X-GetApad-Replay: <n>` (how many times it has been replayed). That header is not signed: treat it as a hint. A receiver that ignores ids it has already handled will ignore a replay of a notice it did handle, which is usually right.
+- Only a client that is active and still has a webhook can have notices replayed (409 `no_webhook`). Notices carry identifiers and statuses only, as before; details are fetched through the API, where grants are checked again.
+- Administrators (operators and owners): `POST /admin/apps/:id/webhook/deliveries/:deliveryId/replay {tenantId}` returns `{deliveryId}`; `POST /admin/apps/:id/webhook/replay {tenantId,since}` replays every failed notice created since `since` (ISO time, not in the future, at most 30 days ago; 400 `invalid_since`), oldest first, at most 1000 a call, and returns `{queued,more}`. In the console: **API clients → Webhook → Re-send** on a row, or **Re-send failed (7 days)**.
+- Clients, with their own key: `GET /v1/webhook/deliveries?status&limit&before` lists their own notices with data (newest first, `next` for older), `POST /v1/webhook/deliveries/:id/replay` and `POST /v1/webhook/replay {since}` work as above. Client replays are limited to 10 at once, then one every 30 seconds (429 `rate_limited` with Retry-After). Another client's notice is `not_found`.
+- Every replay is in the audit log (`webhook.replay` with the delivery id, `webhook.replay_failed` with the time and the count); a client's replays are recorded as `app:<id>`.
+
+Secrets are stored sealed with VAULT_KEY. Every change is in the audit log (`webhook.set`, `webhook.rotate_secret`, `webhook.test`, `webhook.remove`, `webhook.replay`, `webhook.replay_failed`).
 
 Delivery runs inside the API process (several instances share the work safely). Set `WEBHOOKS_ENABLED=false` to stop sending; events still queue and are sent when it is turned back on.

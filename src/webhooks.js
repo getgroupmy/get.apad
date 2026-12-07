@@ -3,6 +3,7 @@
 // Each request carries:
 //   X-GetApad-Event: submission.updated | lookup.finished | batch.finished | webhook.test
 //   X-GetApad-Delivery: <delivery id>   (the same on every retry: use it to ignore duplicates)
+//   X-GetApad-Replay: <n>               (only on a notice sent again on request, db/017.sql)
 //   X-GetApad-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">[,v1=<previous secret>]
 // While a secret is being rotated a second v1 is sent, signed with the previous secret.
 //
@@ -109,7 +110,7 @@ export async function dispatchOnce(db,{limit=20}={}){
  const c=await db.connect();let rows;
  try{
   await c.query('BEGIN');
-  rows=(await c.query(`SELECT d.id,d.tenant_id,d.app_id,d.event,d.payload,d.attempts,d.created_at FROM webhook_deliveries d WHERE d.status='pending' AND d.next_attempt_at<=now() ORDER BY d.next_attempt_at LIMIT $1 FOR UPDATE SKIP LOCKED`,[limit])).rows;
+  rows=(await c.query(`SELECT d.id,d.tenant_id,d.app_id,d.event,d.payload,d.attempts,d.created_at,d.replays FROM webhook_deliveries d WHERE d.status='pending' AND d.next_attempt_at<=now() ORDER BY d.next_attempt_at LIMIT $1 FOR UPDATE SKIP LOCKED`,[limit])).rows;
   // Push them back while they are in flight so another dispatcher does not pick them up.
   if(rows.length)await c.query(`UPDATE webhook_deliveries SET next_attempt_at=now()+interval '60 seconds' WHERE id=ANY($1)`,[rows.map(r=>r.id)]);
   await c.query('COMMIT');
@@ -128,7 +129,7 @@ async function deliver(db,d){
   return db.query(`UPDATE webhook_deliveries SET status='failed',attempts=$2,last_error='webhook_removed',last_status=NULL WHERE id=$1 AND status='pending'`,[d.id,attempts]);
  const body=JSON.stringify({id:d.id,event:d.event,createdAt:d.created_at,data:d.payload});
  let res;
- try{res=await post(app.webhook_url,body,{'X-GetApad-Event':d.event,'X-GetApad-Delivery':d.id,'X-GetApad-Signature':sign(body,secretsFor(app))});}
+ try{res=await post(app.webhook_url,body,{'X-GetApad-Event':d.event,'X-GetApad-Delivery':d.id,...(d.replays?{'X-GetApad-Replay':String(d.replays)}:{}),'X-GetApad-Signature':sign(body,secretsFor(app))});}
  catch{res={error:'secret_unavailable'};}
  if(res.status>=200&&res.status<300)
   return db.query(`UPDATE webhook_deliveries SET status='delivered',attempts=$2,last_status=$3,last_error=NULL,delivered_at=now() WHERE id=$1 AND status='pending'`,[d.id,attempts,res.status]);

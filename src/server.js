@@ -25,6 +25,7 @@ import {FIELDS as RETENTION_FIELDS,LIMITS as RETENTION_LIMITS,policyFor,runReten
 import {MAX_ITEMS as MAX_BATCH_ITEMS,MAX_RUNNING_PER_APP as MAX_RUNNING_BATCHES,createBatch,cancelBatch,itemCounts,batchView,batchItems} from './batches.js';
 import {MAX_RANGES,clientAddress,recordRefusal,parseRanges,setRanges,allowlistView} from './allowlist.js';
 import {errorCode,entryFor,insertEntry,parseFilters as requestFilters,listRequests} from './request-log.js';
+import {parseSince,replayOne,replayFailed,listDeliveries,parseListQuery as deliveryQuery} from './webhook-replay.js';
 import {sandboxAdapter,startSandbox,KEY_PREFIX as SANDBOX_KEY_PREFIX,sealEmptySession} from './sandbox.js';
 import {ALL,KINDS,QuotaExceeded,countUsage,clientUsage,headroom,checkTimezone,currentPeriod,scopeOf,timezone} from './usage.js';
 const log=createLogger('api');
@@ -493,8 +494,8 @@ api.post('/admin/alert-channel/test',{preHandler:write},async(r,p)=>{const {tena
  return id?p.code(202).send({notificationId:id}):p.code(404).send({error:'not_found'});});
 api.get('/admin/apps/:id/webhook',{preHandler:admin},async(r,p)=>{const tenantId=r.query?.tenantId;if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});if(!allowed(r.actor,tenantId))return p.code(403).send({error:'forbidden'});
  const app=(await db.query('SELECT webhook_url,webhook_secret_issued_at,webhook_previous_until FROM apps WHERE tenant_id=$1 AND id=$2',[tenantId,r.params.id])).rows[0];if(!app)return p.code(404).send({error:'not_found'});
- const deliveries=(await db.query('SELECT id,event,status,attempts,last_status,last_error,created_at,delivered_at,next_attempt_at FROM webhook_deliveries WHERE tenant_id=$1 AND app_id=$2 ORDER BY created_at DESC LIMIT 25',[tenantId,r.params.id])).rows;
- return {url:app.webhook_url,secretIssuedAt:app.webhook_secret_issued_at,previousSecretValidUntil:app.webhook_previous_until&&new Date(app.webhook_previous_until)>new Date()?app.webhook_previous_until:null,deliveries:deliveries.map(d=>({id:d.id,event:d.event,status:d.status,attempts:d.attempts,lastStatus:d.last_status,lastError:d.last_error,createdAt:d.created_at,deliveredAt:d.delivered_at,nextAttemptAt:d.status==='pending'?d.next_attempt_at:null}))};});
+ const deliveries=(await db.query('SELECT id,event,status,attempts,last_status,last_error,created_at,delivered_at,next_attempt_at,replays,replayed_at FROM webhook_deliveries WHERE tenant_id=$1 AND app_id=$2 ORDER BY created_at DESC LIMIT 25',[tenantId,r.params.id])).rows;
+ return {url:app.webhook_url,secretIssuedAt:app.webhook_secret_issued_at,previousSecretValidUntil:app.webhook_previous_until&&new Date(app.webhook_previous_until)>new Date()?app.webhook_previous_until:null,deliveries:deliveries.map(d=>({id:d.id,event:d.event,status:d.status,attempts:d.attempts,lastStatus:d.last_status,lastError:d.last_error,createdAt:d.created_at,deliveredAt:d.delivered_at,nextAttemptAt:d.status==='pending'?d.next_attempt_at:null,replays:d.replays,replayedAt:d.replayed_at}))};});
 // Sets or changes the URL. A secret is issued (and returned once) only if the app has none yet.
 api.put('/admin/apps/:id/webhook',{preHandler:write},async(r,p)=>{const tenantId=ids(r,p);if(!tenantId)return;const u=parseWebhookUrl(r.body?.url);if(!u)return p.code(400).send({error:'invalid_url'});
  const out=await transaction(async c=>{const app=await appRow(c,tenantId,r.params.id);if(!app||!app.active)return null;let secret=null;
@@ -518,6 +519,26 @@ api.post('/admin/apps/:id/webhook/remove',{preHandler:write},async(r,p)=>{const 
 api.post('/admin/apps/:id/webhook/test',{preHandler:write},async(r,p)=>{const tenantId=ids(r,p);if(!tenantId)return;
  const id=await transaction(async c=>{const q=await c.query("INSERT INTO webhook_deliveries(tenant_id,app_id,event,payload) SELECT tenant_id,id,'webhook.test',jsonb_build_object('appId',id) FROM apps WHERE tenant_id=$1 AND id=$2 AND active AND webhook_url IS NOT NULL RETURNING id",[tenantId,r.params.id]);if(!q.rowCount)return null;await audit(c,tenantId,r.actor.username,'webhook.test',r.params.id);return q.rows[0].id;});
  return id?p.code(202).send({deliveryId:id}):p.code(404).send({error:'not_found'});});
+
+// ---- Webhook replay (db/017.sql, src/webhook-replay.js): send a delivered or failed notice again. ----
+const replayed=(p,out)=>out.error?p.code(out.error==='not_found'?404:409).send(out):out;
+api.post('/admin/apps/:id/webhook/deliveries/:deliveryId/replay',{preHandler:write},async(r,p)=>{const tenantId=ids(r,p);if(!tenantId)return;
+ return replayed(p,await transaction(async c=>{const out=await replayOne(c,{tenantId,appId:r.params.id,deliveryId:r.params.deliveryId,by:r.actor.username});
+  if(!out.error)await audit(c,tenantId,r.actor.username,'webhook.replay',r.params.id+' '+out.deliveryId);return out;}));});
+api.post('/admin/apps/:id/webhook/replay',{preHandler:write},async(r,p)=>{const tenantId=ids(r,p);if(!tenantId)return;const since=parseSince(r.body?.since);if(!since)return p.code(400).send({error:'invalid_since'});
+ return replayed(p,await transaction(async c=>{const out=await replayFailed(c,{tenantId,appId:r.params.id,since,by:r.actor.username});
+  if(!out.error)await audit(c,tenantId,r.actor.username,'webhook.replay_failed',`${r.params.id} since=${since.toISOString()} queued=${out.queued}`);return out;}));});
+// Clients: their own notices, and replays limited to bursts of 10, one more every 30 seconds.
+const replayLimit=sharedLimiter(db,{name:'webhook-replay',capacity:10,refillPerSecond:1/30});
+api.get('/v1/webhook/deliveries',async(r,p)=>{const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});const q=deliveryQuery(r.query);if(!q)return p.code(400).send({error:'invalid_request'});
+ return listDeliveries(db,{tenantId:app.tenant_id,appId:app.id,...q});});
+async function clientReplay(r,p,fn){const app=await appFor(r);if(!app){p.code(401).send({error:'unauthorized'});return null;}
+ const res=await replayLimit(app.id);if(!res.ok){p.code(429).header('Retry-After',String(res.retryAfter)).send({error:'rate_limited'});return null;}return fn(app);}
+api.post('/v1/webhook/deliveries/:id/replay',async(r,p)=>clientReplay(r,p,async app=>replayed(p,await transaction(async c=>{const out=await replayOne(c,{tenantId:app.tenant_id,appId:app.id,deliveryId:r.params.id,by:'app:'+app.id});
+ if(!out.error)await audit(c,app.tenant_id,'app:'+app.id,'webhook.replay',app.id+' '+out.deliveryId);return out;}))));
+api.post('/v1/webhook/replay',async(r,p)=>{const since=parseSince(r.body?.since);
+ return clientReplay(r,p,async app=>{if(!since)return p.code(400).send({error:'invalid_since'});return replayed(p,await transaction(async c=>{const out=await replayFailed(c,{tenantId:app.tenant_id,appId:app.id,since,by:'app:'+app.id});
+  if(!out.error)await audit(c,app.tenant_id,'app:'+app.id,'webhook.replay_failed',`${app.id} since=${since.toISOString()} queued=${out.queued}`);return out;}));});});
 
 // ---- API request log (db/015.sql, src/request-log.js) ----
 api.get('/admin/requests',{preHandler:admin},async(r,p)=>{const t=tenantQuery(r,p);if(!t)return;const f=requestFilters(r.query,{withApp:true});if(f.invalid)return p.code(400).send({error:'invalid_request'});return listRequests(db,t,f);});
