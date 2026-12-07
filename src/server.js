@@ -14,6 +14,7 @@ import {sessionContext,jobContext,submissionContext,receiptContext} from './port
 import {validate,describeLookups,describeSubmissions,payloadHash} from './portal/schema.js';
 import {allowed} from './admin-auth.js';
 import {verifyAudit} from './audit.js';
+import {parseAuditQuery,searchAudit,exportAudit,auditFacets} from './audit-search.js';
 import {webhookContext} from './sealed.js';
 import {parseWebhookUrl,newSecret,sealSecret,startDispatcher} from './webhooks.js';
 import {metrics,status} from './monitoring.js';
@@ -149,6 +150,26 @@ api.post('/admin/apps/:id/revoke',{preHandler:write},async(r,p)=>{const {tenantI
 // Recomputes the audit hash chain. head is the latest hash: record it outside the database so that
 // deleting the newest rows (which the chain alone cannot reveal) is detectable too.
 api.get('/admin/audit/verify',{preHandler:owner},async()=>verifyAudit(db));
+// ---- Audit log search and export (db/018.sql, src/audit-search.js). ----
+// tenantId is an organisation the administrator may read, or "gateway" (owners only) for records that
+// belong to no organisation, such as console user changes.
+function auditScope(r,p){const t=r.query?.tenantId;
+ if(t==='gateway'){if(r.actor.role!=='owner'){p.code(403).send({error:'forbidden'});return undefined;}return null;}
+ return tenantQuery(r,p)??undefined;}
+api.get('/admin/audit',{preHandler:admin},async(r,p)=>{const scope=auditScope(r,p);if(scope===undefined)return;
+ const f=parseAuditQuery(r.query);if(!f)return p.code(400).send({error:'invalid_request'});return searchAudit(db,scope,f);});
+api.get('/admin/audit/facets',{preHandler:admin},async(r,p)=>{const scope=auditScope(r,p);if(scope===undefined)return;return auditFacets(db,scope);});
+// CSV, oldest first, with each record's hash and whether it still matches its content. The whole chain
+// is checked too; the result is in X-GetApad-Audit-Chain (intact, or broken:<record id>).
+api.get('/admin/audit.csv',{preHandler:admin},async(r,p)=>{const scope=auditScope(r,p);if(scope===undefined)return;
+ const f=parseAuditQuery(r.query,{forExport:true});if(!f)return p.code(400).send({error:'invalid_request'});
+ const out=await exportAudit(db,scope,f);if(out.error)return p.code(400).send(out);const chain=await verifyAudit(db);
+ const filters=['actor','action','subject','text'].filter(k=>f[k]).map(k=>k+'='+f[k]).concat(f.from?['from='+f.from.toISOString()]:[],f.to?['to='+f.to.toISOString()]:[]).join(' ');
+ await audit(db,scope,r.actor.username,'audit.export',`${out.rows.length} records${filters?' '+filters:''}`);
+ const body=csvLines([['id','time','actor','action','target','prev_hash','hash','hash_ok'],...out.rows.map(x=>[String(x.id),new Date(x.created_at).toISOString(),x.actor,x.action,x.target,x.prev_hash,x.hash,x.hash_ok===null?'unchained':x.hash_ok?'yes':'no'])]);
+ const name=`audit-${scope?'organisation':'gateway'}-${new Date().toISOString().slice(0,10)}.csv`;
+ return p.header('Content-Type','text/csv; charset=utf-8').header('Content-Disposition',`attachment; filename="${name}"`).header('X-GetApad-Audit-Chain',chain.ok?'intact':'broken:'+chain.brokenAt)
+  .header('X-GetApad-Audit-Records',String(out.rows.length)).header('X-GetApad-Audit-Mismatched',String(out.rows.filter(x=>x.hash_ok===false).length)).send(body);});
 // Many-to-many editing: apply up to 500 account/app changes atomically. Empty permissions end the
 // assignment. Every pair must belong to the tenant; new or widened access needs a live, consented account
 // and an active client. All changes succeed or none do.
