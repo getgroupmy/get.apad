@@ -35,6 +35,10 @@
   {
    "name": "Sandbox",
    "description": "Shortcuts that exist only for sandbox keys."
+  },
+  {
+   "name": "Requests",
+   "description": "The client's own request log, for debugging."
   }
  ],
  "paths": {
@@ -1885,6 +1889,140 @@
      }
     }
    }
+  },
+  "/v1/requests": {
+   "get": {
+    "operationId": "listRequests",
+    "summary": "Request log",
+    "description": "This client's own recent API requests, newest first: route pattern, the id in the path, status, error code, address, which key was used (current or the previous key during a rotation overlap) and duration. Bodies, query strings, plates and keys are never logged. Entries are kept for the organisation's request log period (30 days by default). Rate-limited requests are logged at most once a minute. Page with `before` set to `next` from the previous page.",
+    "tags": [
+     "Requests"
+    ],
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 200,
+       "default": 50
+      }
+     },
+     {
+      "name": "before",
+      "in": "query",
+      "required": false,
+      "description": "Entry id: return older entries (the `next` value of the previous page).",
+      "schema": {
+       "type": "string",
+       "pattern": "^[1-9][0-9]{0,17}$"
+      }
+     },
+     {
+      "name": "outcome",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "all",
+        "errors",
+        "ok"
+       ],
+       "default": "all"
+      }
+     },
+     {
+      "name": "error",
+      "in": "query",
+      "required": false,
+      "description": "Only entries with this error code, e.g. `quota_exceeded`.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "requests",
+          "next"
+         ],
+         "properties": {
+          "requests": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/RequestLogEntry"
+           }
+          },
+          "next": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "description": "Pass as `before` for the next page; null on the last page."
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "`invalid_request`.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Missing, unknown or revoked API key (`unauthorized`).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "`ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "429": {
+      "description": "Rate limited (`rate_limited`). Retry after the number of seconds in Retry-After; the request was not acted on.",
+      "headers": {
+       "Retry-After": {
+        "schema": {
+         "type": "integer"
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "components": {
@@ -2443,6 +2581,77 @@
      },
      "resultExpired": {
       "type": "boolean"
+     }
+    }
+   },
+   "RequestLogEntry": {
+    "type": "object",
+    "required": [
+     "id",
+     "at",
+     "method",
+     "route",
+     "resourceId",
+     "status",
+     "error",
+     "address",
+     "key",
+     "durationMs",
+     "requestId"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "at": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "method": {
+      "type": "string"
+     },
+     "route": {
+      "type": "string",
+      "description": "Route pattern, e.g. /v1/accounts/:id/lookup."
+     },
+     "resourceId": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "format": "uuid",
+      "description": "The id in the path, if any."
+     },
+     "status": {
+      "type": "integer"
+     },
+     "error": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "Error code of a 4xx or 5xx answer."
+     },
+     "address": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "Client address as the gateway saw it."
+     },
+     "key": {
+      "type": "string",
+      "enum": [
+       "current",
+       "previous"
+      ]
+     },
+     "durationMs": {
+      "type": "integer"
+     },
+     "requestId": {
+      "type": "string",
+      "description": "Matches the X-Request-Id response header."
      }
     }
    }

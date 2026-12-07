@@ -51,13 +51,13 @@ test('retention periods per organisation, purge, and erasure of a revoked accoun
 
  // Settings: defaults, validation, permissions, audit.
  const r0=await req(`/admin/retention?tenantId=${T}`,{key:viewer});
- assert.deepEqual(r0.effective,{jobDataHours:24,submissionContentDays:90,batchDays:90,webhookDays:30});assert.deepEqual(r0.overrides,{jobDataHours:null,submissionContentDays:null,batchDays:null,webhookDays:null});
+ assert.deepEqual(r0.effective,{jobDataHours:24,submissionContentDays:90,batchDays:90,webhookDays:30,requestLogDays:30});assert.deepEqual(r0.overrides,{jobDataHours:null,submissionContentDays:null,batchDays:null,webhookDays:null,requestLogDays:null});
  for(const body of [{jobDataHours:0},{webhookDays:366},{batchDays:1.5},{auditDays:5},{}])assert.equal((await call('/admin/retention',{method:'PUT',key:operator,body:{tenantId:T,...body}})).data.error,'invalid_retention',JSON.stringify(body));
  await req('/admin/retention',{method:'PUT',key:viewer,body:{tenantId:T,jobDataHours:48},status:403});
  await req('/admin/retention',{method:'PUT',key:outsider,body:{tenantId:T,jobDataHours:48},status:403});
  await req(`/admin/retention?tenantId=${T}`,{key:outsider,status:403});
  const r1=await req('/admin/retention',{method:'PUT',key:operator,body:{tenantId:T,jobDataHours:48,batchDays:10}});
- assert.deepEqual(r1.effective,{jobDataHours:48,submissionContentDays:90,batchDays:10,webhookDays:30});assert.equal(r1.updatedBy,'operator-'+sfx);
+ assert.deepEqual(r1.effective,{jobDataHours:48,submissionContentDays:90,batchDays:10,webhookDays:30,requestLogDays:30});assert.equal(r1.updatedBy,'operator-'+sfx);
  assert.equal((await req('/admin/retention',{method:'PUT',key:operator,body:{tenantId:T,batchDays:null}})).effective.batchDays,90,'null returns to the default');
  await req('/admin/retention',{method:'PUT',key:operator,body:{tenantId:T,batchDays:10}});
 
@@ -73,7 +73,7 @@ test('retention periods per organisation, purge, and erasure of a revoked accoun
  // Lookup data: the 50 h job and the finished item jobs of all three batches (5, 20 and 30 days old; an item's
  // result follows the lookup period even while its batch is kept). Submissions: old submitted and not_submitted.
  // Batches: only the 20-day one (10-day period; the 5-day one is newer, the other still running). Deliveries: old delivered and failed.
- assert.deepEqual(run.purged,{jobData:4,submissionContent:2,batches:1,webhookDeliveries:2});
+ assert.deepEqual(run.purged,{jobData:4,submissionContent:2,batches:1,webhookDeliveries:2,requestLog:0});
  const jobRow=id=>has('SELECT input_ciphertext IS NOT NULL AS input,output_ciphertext IS NOT NULL AS output,batch_id FROM jobs WHERE id=$1',[id]);
  assert.deepEqual(await jobRow(j50),{input:false,output:false,batch_id:null});assert.equal((await jobRow(j30)).output,true,'within 48 h');assert.equal((await jobRow(jRun)).input,true,'running work is never purged');
  assert.equal((await jobRow(jOther)).output,true,'another organisation is not touched');
@@ -89,7 +89,7 @@ test('retention periods per organisation, purge, and erasure of a revoked accoun
  const appr=await call(`/admin/submissions/${sNot}/approve`,{method:'POST',key:operator,body:{tenantId:T,payloadHash:'a'.repeat(64)}});assert.equal(appr.status,409);assert.equal(appr.data.error,'content_purged');
  assert.equal((await req(`/admin/submissions/${sOld}?tenantId=${T}`,{key:operator})).payload,null);
  // Nothing more is due; the last purge is recorded once.
- assert.deepEqual((await req('/admin/retention/run',{method:'POST',key:operator,body:{tenantId:T}})).purged,{jobData:0,submissionContent:0,batches:0,webhookDeliveries:0});
+ assert.deepEqual((await req('/admin/retention/run',{method:'POST',key:operator,body:{tenantId:T}})).purged,{jobData:0,submissionContent:0,batches:0,webhookDeliveries:0,requestLog:0});
  const r2=await req(`/admin/retention?tenantId=${T}`,{key:viewer});assert.ok(r2.lastPurgeAt);assert.deepEqual(r2.lastPurge,run.purged);
  // The scheduled purge covers every organisation, one instance at a time.
  const holder=await db.connect();await holder.query('BEGIN');await holder.query("SELECT pg_advisory_xact_lock(hashtext('getapad_retention'))");
@@ -122,7 +122,7 @@ test('retention periods per organisation, purge, and erasure of a revoked accoun
  const audit=(await db.query("SELECT actor,action,target FROM audit WHERE tenant_id=$1 AND action IN ('retention.set','retention.purge','account.erase') ORDER BY id",[T])).rows;
  assert.ok(audit.some(a=>a.action==='retention.set'&&a.target==='jobDataHours=48 batchDays=10'&&a.actor==='operator-'+sfx));
  assert.ok(audit.some(a=>a.action==='retention.set'&&a.target==='batchDays=default'));
- assert.ok(audit.some(a=>a.action==='retention.purge'&&a.actor==='operator-'+sfx&&a.target==='jobData=4 submissionContent=2 batches=1 webhookDeliveries=2'));
+ assert.ok(audit.some(a=>a.action==='retention.purge'&&a.actor==='operator-'+sfx&&a.target==='jobData=4 submissionContent=2 batches=1 webhookDeliveries=2 requestLog=0'));
  assert.equal(audit.filter(a=>a.action==='retention.purge').length,1,'a purge that removed nothing is not recorded');
  assert.ok(audit.some(a=>a.action==='account.erase'&&a.target===`${R} jobData=3 submissionContent=1 batches=1 portalSession=1`));
  assert.ok(!JSON.stringify(audit).includes('DSR-2026-014'),'the reference is not written to the audit log');

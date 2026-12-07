@@ -10,11 +10,12 @@ organisation can set its own periods. A revoked APAD account's stored data can b
 | Submission payloads and receipts | after the submission reaches a final status: `submitted`, `rejected`, `not_submitted`, `declined` or `cancelled` | 90 days | 1 day – 10 years | `submissionContentDays` (`SUBMISSION_RETENTION_DAYS`) |
 | Ended bulk lookups (the batch and its items) | after the batch ends | 90 days | 1 day – 10 years | `batchDays` (`BATCH_RETENTION_DAYS`) |
 | Webhook delivery records (ids and statuses only) | after delivery, or after the gateway gave up | 30 days | 1 – 365 days | `webhookDays` (`WEBHOOK_RETENTION_DAYS`) |
+| API request log (route, status, error code, address; no bodies) | after the request | 30 days | 1 – 365 days | `requestLogDays` (`REQUEST_LOG_RETENTION_DAYS`) |
 
 The environment variables set the gateway defaults. In the console, **Activity → Data retention**
 shows an organisation's periods; operators can change them (a blank field uses the default) and remove
 what is due at once. The API is `GET /admin/retention?tenantId`, `PUT /admin/retention {tenantId, jobDataHours?,
-submissionContentDays?, batchDays?, webhookDays?}` (null returns a period to the default) and
+submissionContentDays?, batchDays?, webhookDays?, requestLogDays?}` (null returns a period to the default) and
 `POST /admin/retention/run {tenantId}`. Changes and runs are audited.
 
 The purge never touches:

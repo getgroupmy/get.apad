@@ -24,6 +24,7 @@ import {SEVERITIES,FORMATS,listAlerts,acknowledge,channelView,setChannel,removeC
 import {FIELDS as RETENTION_FIELDS,LIMITS as RETENTION_LIMITS,policyFor,runRetention,eraseAccount} from './retention.js';
 import {MAX_ITEMS as MAX_BATCH_ITEMS,MAX_RUNNING_PER_APP as MAX_RUNNING_BATCHES,createBatch,cancelBatch,itemCounts,batchView,batchItems} from './batches.js';
 import {MAX_RANGES,clientAddress,recordRefusal,parseRanges,setRanges,allowlistView} from './allowlist.js';
+import {errorCode,entryFor,insertEntry,parseFilters as requestFilters,listRequests} from './request-log.js';
 import {sandboxAdapter,startSandbox,KEY_PREFIX as SANDBOX_KEY_PREFIX,sealEmptySession} from './sandbox.js';
 import {ALL,KINDS,QuotaExceeded,countUsage,clientUsage,headroom,checkTimezone,currentPeriod,scopeOf,timezone} from './usage.js';
 const log=createLogger('api');
@@ -66,6 +67,7 @@ const audit=(c,t,actor,a,target)=>c.query('INSERT INTO audit(tenant_id,actor,act
 const CLIENT_ERROR={400:'invalid_request',413:'payload_too_large',415:'unsupported_media_type'};
 api.setErrorHandler((e,r,p)=>{const s=e.statusCode;if(s>=400&&s<500&&s!==401&&s!==403)return p.code(s).send({error:CLIENT_ERROR[s]||'invalid_request'});if(e.code==='23503')return p.code(404).send({error:'not_found'});
  log.error({reqId:r.id,route:r.routeOptions?.url,err:errorInfo(e)},'unhandled error');return p.code(500).send({error:'request_failed',requestId:r.id});});
+api.setNotFoundHandler((r,p)=>p.code(404).send({error:'not_found'}));
 api.addHook('onRequest',async(r,p)=>{if(hsts)p.header('Strict-Transport-Security','max-age=31536000; includeSubDomains');p.header('X-Request-Id',r.id).header('X-Frame-Options','DENY').header('Cache-Control','no-store').header('X-Content-Type-Options','nosniff').header('Referrer-Policy','no-referrer');});
 // App API limits, shared by all instances:
 //  - every address: bursts of 120, 20 a second, whatever key it sends (a flood of made-up keys stays bounded);
@@ -82,12 +84,17 @@ const limited=(p,res)=>p.code(429).header('Retry-After',String(res.retryAfter)).
 api.addHook('onRequest',async(r,p)=>{if(!r.url.startsWith('/v1/'))return;
  let res=await ipLimit(r.ip);if(!res.ok)return limited(p,res);
  const t=token(r),address=clientAddress(r.ip),app=t?(await db.query('SELECT id,tenant_id,cardinality(allowed_ips)=0 OR COALESCE($2::inet<<=ANY(allowed_ips),false) AS ip_ok,key_hash<>$1 AS old_key,previous_key_until,(CASE WHEN key_hash=$1 THEN key_last_used_at ELSE previous_key_last_used_at END)>now()-make_interval(mins=>1) AS used_recently FROM apps WHERE '+KEY_MATCH('apps')+' AND active',[hash(t),address])).rows[0]:null;
+ // Requests from a known client are logged once answered (src/request-log.js).
+ if(app)r.apiLog={tenantId:app.tenant_id,appId:app.id,oldKey:app.old_key,address};
  res=app?await appLimit(app.id):await badKeyLimit(r.ip);if(!res.ok)return limited(p,res);
  if(app&&!app.ip_ok){if(address)await transaction(async c=>{if(await recordRefusal(c,{tenantId:app.tenant_id,appId:app.id,address}))await audit(c,app.tenant_id,'system','app.ip_refused',app.id+' '+address);});
   return p.code(403).send({error:'ip_not_allowed'});}
  // Which key was used, to the minute; an old key's responses say when it stops working.
  if(app){if(!app.used_recently)await db.query(`UPDATE apps SET ${app.old_key?'previous_key_last_used_at':'key_last_used_at'}=now() WHERE id=$1 AND tenant_id=$2`,[app.id,app.tenant_id]);
   if(app.old_key)p.header('X-GetApad-Key-Expires',new Date(app.previous_key_until).toISOString());}});
+const rateLimitedLogged=new Map();
+api.addHook('onSend',async(r,p,payload)=>{if(r.apiLog&&p.statusCode>=400)r.apiLog.error=errorCode(payload);return payload;});
+api.addHook('onResponse',async(r,p)=>{const e=entryFor(r,p,rateLimitedLogged);if(e)insertEntry(db,e).catch(err=>log.warn({reqId:r.id,err:errorInfo(err)},'request log write failed'));});
 const assets=[['/console','admin.html','text/html; charset=utf-8'],['/console/admin.css','admin.css','text/css; charset=utf-8'],['/console/admin.js','admin.js','text/javascript; charset=utf-8']];
 for(const [path,file,type] of assets)api.get(path,async(r,p)=>p.header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'").type(type).send(await readFile(new URL('./static/'+file,import.meta.url),'utf8')));
 api.get('/',async(r,p)=>p.redirect('/console'));
@@ -494,6 +501,11 @@ api.post('/admin/apps/:id/webhook/remove',{preHandler:write},async(r,p)=>{const 
 api.post('/admin/apps/:id/webhook/test',{preHandler:write},async(r,p)=>{const tenantId=ids(r,p);if(!tenantId)return;
  const id=await transaction(async c=>{const q=await c.query("INSERT INTO webhook_deliveries(tenant_id,app_id,event,payload) SELECT tenant_id,id,'webhook.test',jsonb_build_object('appId',id) FROM apps WHERE tenant_id=$1 AND id=$2 AND active AND webhook_url IS NOT NULL RETURNING id",[tenantId,r.params.id]);if(!q.rowCount)return null;await audit(c,tenantId,r.actor.username,'webhook.test',r.params.id);return q.rows[0].id;});
  return id?p.code(202).send({deliveryId:id}):p.code(404).send({error:'not_found'});});
+
+// ---- API request log (db/015.sql, src/request-log.js) ----
+api.get('/admin/requests',{preHandler:admin},async(r,p)=>{const t=tenantQuery(r,p);if(!t)return;const f=requestFilters(r.query,{withApp:true});if(f.invalid)return p.code(400).send({error:'invalid_request'});return listRequests(db,t,f);});
+api.get('/v1/requests',async(r,p)=>{const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});const f=requestFilters(r.query);if(f.invalid)return p.code(400).send({error:'invalid_request'});
+ return listRequests(db,app.tenant_id,{...f,appId:app.id},{withApp:false});});
 
 // ---- IP allowlists (db/013.sql, src/allowlist.js). An empty list lets the key be used from any address. ----
 api.get('/admin/apps/:id/ip-allowlist',{preHandler:admin},async(r,p)=>{const tenantId=r.query?.tenantId;if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});if(!allowed(r.actor,tenantId))return p.code(403).send({error:'forbidden'});
