@@ -21,10 +21,13 @@ alerts in the console (**Overview → Alerts**) and can have them sent to one ad
 | `account_paused` | info | an administrator paused an account (docs/API.md, "Pausing an account"); its new client requests are refused and its jobs wait | the account is resumed, its pause ends, or it is revoked |
 | `quota_near` | warning | a monthly quota is at least 90% used | the month resets, the limit is raised, or it is reached |
 | `quota_reached` | critical | a monthly quota is used up: new requests are refused | the month resets or the limit is raised |
+| `authorisation_unconfirmed` | info | an APAD authorisation was recorded and waits for a second person to confirm it (docs/LIVE.md) | it is confirmed or revoked, or its last day passes |
+| `authorisation_expiring` | warning | an APAD authorisation in force ends within 30 days and no confirmed authorisation follows it | a confirmed one that follows it is recorded, it is revoked, or it ends |
 
 Thresholds can be changed with `ALERT_LOOKUP_FAILURE_MIN` (5), `ALERT_LOOKUP_FAILURE_RATE` (0.5),
 `ALERT_UNCERTAIN_MINUTES` (15), `ALERT_APPROVAL_HOURS` (4), `ALERT_QUEUE_MINUTES` (10),
-`ALERT_WORKER_SECONDS` (120), `ALERT_WEBHOOK_FAILURES` (3) `ALERT_QUOTA_PERCENT` (90) and `ALERT_GRANT_EXPIRY_DAYS` (7).
+`ALERT_WORKER_SECONDS` (120), `ALERT_WEBHOOK_FAILURES` (3) `ALERT_QUOTA_PERCENT` (90), `ALERT_GRANT_EXPIRY_DAYS` (7) and
+`ALERT_AUTHORISATION_DAYS` (30).
 
 Every API instance runs the checks every `ALERTS_INTERVAL_MS` (60 seconds), one instance at a time.
 `ALERTS_ENABLED=false` turns checking and sending off on an instance. **Check now** in the console

@@ -5,8 +5,33 @@ JPJ API for this: the gateway uses the iSPKP portal's own eVP **Verify** check, 
 operator signed in to (docs/ISPKP-EVP-FINDINGS.md has everything that was observed).
 
 **Before turning it on.** CLAUDE.md: no live portal operations until APAD has authorised this gateway.
-The adapter refuses to load without `APAD_AUTHORISATION_REF`, and the reference is logged at start.
-Setting it is a statement by the operator that the authorisation exists.
+Every lookup needs a **recorded APAD authorisation** for the organisation (below); without one in force,
+lookups are refused with `not_authorised`.
+
+## Recording APAD's authorisation
+In the console, **Accounts → APAD authorisation** (shown when the portal adapter needs it):
+
+1. A gateway **owner**, signed in as themselves (not with the bootstrap token), records what APAD's
+   letter says: its reference, the lookup types it covers (`apad.vehicle`), its first and last day, and
+   an optional note. The record waits for confirmation and does nothing yet.
+2. A **second, different named person** who manages the organisation (another owner, or an operator of
+   that organisation) checks it against the letter and confirms it.
+3. From then on, lookups of the listed types run for that organisation on and between those days
+   (Malaysia time, both days included). Each lookup is checked when it is requested and again when the
+   runner takes it, so revoking a record or letting it end stops lookups that are already queued (they
+   fail with `not_authorised`).
+
+Records are never edited. To extend or correct one, record a new one (it also needs confirming); to
+withdraw one, **Revoke** it with a reason (any operator of the organisation may). The audit log keeps
+every record, confirmation and revocation with the reference (`portal_authorisation.*`); the note is
+not copied into the audit. Alerts: `authorisation_unconfirmed` while a record waits for its second
+person, and `authorisation_expiring` from 30 days before the last day if no confirmed record follows it
+(docs/ALERTS.md). Sandbox organisations never use the portal and need none.
+
+API (console sessions): `GET /admin/portal-authorisations?tenantId`, `POST /admin/portal-authorisations
+{tenantId,adapter:"apad",reference,lookups,validFrom,validUntil,note?}` (owners), `POST
+/admin/portal-authorisations/:id/confirm {tenantId}` and `POST /admin/portal-authorisations/:id/revoke
+{tenantId,reason}`.
 
 ## Why it is not the normal worker
 iSPKP ends a session on any fresh page load, so a stored session cannot be restored. The normal
@@ -17,11 +42,12 @@ at once for this adapter. Instead **one page is kept open** per account by the l
 On a computer with a screen (the window can be minimised afterwards, not closed):
 
 ```bash
-PORTAL_ADAPTER=apad APAD_AUTHORISATION_REF="<APAD reference>" DATABASE_URL=... VAULT_KEY=... \
+PORTAL_ADAPTER=apad DATABASE_URL=... VAULT_KEY=... \
   npm run live -- --tenant <organisation id> --account <account id>
 ```
 
-The API needs the same `PORTAL_ADAPTER` and `APAD_AUTHORISATION_REF`. `APAD_VEHICLE_CLASS` (default
+The API needs the same `PORTAL_ADAPTER`. At start the runner logs the authorisations in force for the
+organisation, and warns if there are none. `APAD_VEHICLE_CLASS` (default
 `PRIVATE`) is the licence class row used to reach eVP Registration.
 
 1. A browser window opens at the iSPKP sign-in page, limited to the portal and the CAPTCHA's origins.

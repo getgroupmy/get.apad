@@ -22,3 +22,5 @@ user's own sessions; the bootstrap token has none (400 named_user_required).
   admin.session_end_others, admin.sessions_end (by an owner, with the count) and admin.password_change.
   A user's records go to their organisation's audit log; owners' to the gateway log.
 - Expired sessions are deleted by housekeeping, so their addresses are not kept beyond 8 hours plus one run.
+
+APAD authorisation (Accounts tab, live `apad` adapter only): an owner records APAD's reference, the lookups it covers and its dates; a second named person confirms it before any lookup runs. Revoke stops lookups at once. Details in docs/LIVE.md.

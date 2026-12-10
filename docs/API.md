@@ -23,6 +23,7 @@ Admin routes use Authorization: Bearer with ADMIN_TOKEN or a console session tok
 - Sandbox: POST /admin/tenants {name,sandbox:true} creates a sandbox organisation (fixed at creation); its accounts are created with {tenantId,label} only, its keys start sbx_, and POST /admin/accounts/:id/sandbox/sign-in {tenantId} signs a test account in again. Clients with sandbox keys also have POST /v1/sandbox/submissions/:id/approve and POST /v1/sandbox/accounts/:id/sign-in. See docs/SANDBOX.md.
 - Alerts: GET /admin/alerts?tenantId&status, POST /admin/alerts/:id/acknowledge {tenantId}, POST /admin/alerts/evaluate {tenantId}; alert notices: GET/PUT /admin/alert-channel, POST /admin/alert-channel/test, POST /admin/alert-channel/remove {tenantId}. See docs/ALERTS.md.
 - Two-person approval: PUT /admin/approval-rule {tenantId,twoPerson,types} (types [] = every submission type). Operators can turn it on or widen it; narrowing or turning it off needs an owner (403 owner_required). With it on, a first approval returns 200 {approvals:{required:2,given:1}} and queues nothing; a different person's approval sends it (409 same_approver for the same person). See docs/SUBMISSIONS.md.
+- APAD authorisation (live adapter only): GET /admin/portal-authorisations?tenantId; POST /admin/portal-authorisations {tenantId,adapter,reference,lookups,validFrom,validUntil,note?} (a named owner; 201 awaiting_confirmation); POST /admin/portal-authorisations/:id/confirm {tenantId} (a different named user who can manage the organisation; 409 same_person); POST /admin/portal-authorisations/:id/revoke {tenantId,reason}. Records are never edited. See docs/LIVE.md.
 - Bulk lookups: GET /admin/batches?tenantId (progress only, no inputs or results) and POST /admin/batches/:id/cancel {tenantId} (operators). See docs/BATCHES.md.
 - Usage and quotas: GET /admin/quotas, PUT /admin/quotas, GET /admin/usage, GET /admin/usage.csv. See docs/USAGE.md.
 - GET /admin/status: worker, queue, submissions waiting, webhook failures; owners also see the vault key id and values left on old keys.
@@ -38,7 +39,7 @@ App routes use Authorization: Bearer APP_KEY. The full description is docs/opena
 - Submissions (prepare a draft, request it, human approval in the console, reconciliation of uncertain results): see docs/SUBMISSIONS.md.
 - GET /metrics (Prometheus, off unless METRICS_TOKEN is set; Bearer METRICS_TOKEN). See docs/OPERATIONS.md.
 - GET /health reports process health only. GET /ready also checks the database (503 when unreachable); neither checks the APAD portal.
-No lookups or submissions against the live APAD portal: only the test fixture adapter exists, and submissions also need SUBMISSIONS_ENABLED=true. Use dummy credentials for testing.
+No submissions against the live APAD portal: submissions exist only on the test fixture adapter and also need SUBMISSIONS_ENABLED=true. The one live adapter, `apad`, does lookups only, and each needs a recorded APAD authorisation in force for the organisation, otherwise 403 not_authorised (docs/LIVE.md). Use dummy credentials for testing.
 For Compose set POSTGRES_PASSWORD and DATABASE_URL with hostname db and matching URL-encoded password; generate ADMIN_TOKEN and VAULT_KEY independently. Do not expose the service publicly.
 
 The server applies db/*.sql in order at startup; every file is idempotent.

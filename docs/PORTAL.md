@@ -2,7 +2,7 @@
 
 The default `PORTAL_ADAPTER=disabled` means the worker exits at once, no portal jobs run, and the
 session routes return 503. `fixture` drives a local test portal on a loopback address (used by the
-tests). `apad` is the live iSPKP portal, lookups only: it needs `APAD_AUTHORISATION_REF` and runs
+tests). `apad` is the live iSPKP portal, lookups only: each needs a recorded APAD authorisation and runs
 under the live runner, not the worker described here, because that portal's session cannot be stored
 (docs/LIVE.md). No selectors are invented.
 

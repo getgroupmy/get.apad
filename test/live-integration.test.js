@@ -18,7 +18,7 @@ test('apps get JPJ vehicle data by plate through the live runner',{skip:!process
  const db=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL});t.after(()=>db.end());
  const portal=await startFakeIspkp();t.after(()=>portal.close());
  const secret=randomBytes(32).toString('hex'),port=31993,base='http://127.0.0.1:'+port,VAULT_KEY=randomBytes(32).toString('base64');
- const env={...process.env,DATABASE_URL:process.env.TEST_DATABASE_URL,ADMIN_TOKEN:secret,VAULT_KEY,PORT:String(port),PORTAL_ADAPTER:'apad',APAD_AUTHORISATION_REF:'TEST-REF',APAD_TEST_PORTAL_URL:portal.url};
+ const env={...process.env,DATABASE_URL:process.env.TEST_DATABASE_URL,ADMIN_TOKEN:secret,VAULT_KEY,PORT:String(port),PORTAL_ADAPTER:'apad',APAD_TEST_PORTAL_URL:portal.url};
  process.env.VAULT_KEY=VAULT_KEY;
  const server=spawn(process.execPath,['src/server.js'],{env,stdio:'inherit'});t.after(()=>server.kill());
  let ready=false;for(let i=0;i<100&&!ready;i++){try{ready=(await fetch(base+'/ready')).ok;}catch{}if(!ready)await sleep(100);}assert.ok(ready,'server starts');
@@ -30,15 +30,20 @@ test('apps get JPJ vehicle data by plate through the live runner',{skip:!process
  const accountId=await newAccount('IBL operator'),otherAccount=await newAccount('Another operator');
  const app=await req('/admin/apps',{method:'POST',body:{tenantId,name:'get.ride'}});
  for(const a of [accountId,otherAccount])await req('/admin/grants',{method:'PUT',body:{tenantId,accountId:a,appId:app.id,permissions:['lookup']}});
- const info=await req('/admin/portal');assert.equal(info.adapter,'apad');assert.equal(info.live,true);
+ const info=await req('/admin/portal');assert.equal(info.adapter,'apad');assert.equal(info.live,true);assert.equal(info.needsAuthorisation,true);
  assert.deepEqual((await req('/v1/lookups',{key:app.key})).map(x=>x.type),['apad.vehicle']);
  const ask=(plate,{acc=accountId,status=202}={})=>req(`/v1/accounts/${acc}/lookup`,{method:'POST',key:app.key,body:{type:'apad.vehicle',input:{plate}},status});
  const wait=async(id,ms=100)=>{for(let i=0;i<20000/ms;i++){const j=await req('/v1/jobs/'+id,{key:app.key});if(!['queued','running'].includes(j.status))return j;await sleep(ms);}throw Error('job did not finish');};
+ // No recorded APAD authorisation yet: refused before anything else (test/authorisation-integration.test.js
+ // covers recording and confirming it through the console API).
+ assert.equal((await ask('ABC1234',{status:403})).error,'not_authorised');
+ const authId=(await db.query(`INSERT INTO portal_authorisations(tenant_id,adapter,reference,lookups,valid_from,valid_until,recorded_by,confirmed_by,confirmed_at)
+  VALUES($1,'apad','TEST-REF',ARRAY['apad.vehicle'],current_date-1,current_date+365,'owner-a','operator-b',now()) RETURNING id`,[tenantId])).rows[0].id;
  // No live page yet: there is no session, so nothing can be queued.
  assert.equal((await ask('ABC1234',{status:409})).error,'no_session');
 
  // The runner opens the kept page at the sign-in page.
- const adapter=loadAdapter('apad',{authorisation:'TEST-REF',apadBaseUrl:portal.url});
+ const adapter=loadAdapter('apad',{apadBaseUrl:portal.url});
  const browser=await chromium.launch();t.after(()=>browser.close());
  const guard=await isolatedContext(browser,adapter.origins);t.after(()=>guard.close());
  await guard.page.goto(adapter.loginUrl);
@@ -78,6 +83,10 @@ test('apps get JPJ vehicle data by plate through the live runner',{skip:!process
  assert.equal((await wait(slow,1000)).error,'job_timeout');
  assert.equal((await wait(next,1000)).result.plate,'ABC1234');
  assert.equal(portal.maxActive,1,'one Verify at a time in the kept page');
+
+ // Revoking the authorisation stops lookups at once.
+ await req(`/admin/portal-authorisations/${authId}/revoke`,{method:'POST',body:{tenantId,reason:'test over'}});
+ assert.equal((await ask('ABC1234',{status:403})).error,'not_authorised');
 
  stop=true;await loop;assert.equal(await status(),'needs_reauth','stopping the runner ends the session');
  assert.equal(portal.saves,0);assert.deepEqual(portal.verifies,['ABC1234','ZQZ00000','ODD1','XYZ88','SLOW1','ABC1234']);

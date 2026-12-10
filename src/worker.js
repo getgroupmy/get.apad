@@ -7,6 +7,7 @@ import {randomBytes} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {chromium} from 'playwright';
 import {seal,unseal} from './vault.js';
+import {authorisationBlock} from './portal-authorisation.js';
 import {claim,finish,renew,expireLeases,markUncertain,stillAllowed} from './jobs.js';
 import {feedBatches} from './batches.js';
 import {loadAdapter} from './portal/adapters.js';
@@ -37,6 +38,7 @@ export async function runJob({db,browser,adapter,worker},job){
   if(job.kind==='lookup'){
    lookup=adapter.lookups?.[job.lookup];
    if(!lookup)return fail(db,job,worker,'unknown_lookup');
+   {const blocked=await authorisationBlock(db,adapter,{tenantId:job.tenant_id,lookup:job.lookup});if(blocked)return fail(db,job,worker,blocked);}
    if(!job.input_ciphertext)return fail(db,job,worker,'input_expired');
    const v=validate(lookup.input,JSON.parse(unseal(job.input_ciphertext,jobContext(job.tenant_id,job.id))));
    if(!v.ok)return fail(db,job,worker,'invalid_input');

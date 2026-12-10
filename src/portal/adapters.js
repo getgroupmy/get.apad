@@ -1,10 +1,11 @@
 // Portal adapters drive one portal. The choices are 'disabled' (default), 'fixture' (the fake portal
 // in test/fixtures; refuses any non-loopback address) and 'apad' (src/portal/apad.js: the live iSPKP
-// portal, lookups only, which needs APAD_AUTHORISATION_REF and runs under src/live.js). Selectors are
+// portal, lookups only, each needing a recorded APAD authorisation, run under src/live.js). Selectors are
 // never invented: they come from studying the portal with an authorised account (docs/DISCOVERY.md).
 //
 // An adapter provides:
 //   name, baseUrl, origins (Set of approved origins), loginUrl
+//   needsAuthorisation (optional): lookups run only under a recorded APAD authorisation (src/portal-authorisation.js)
 //   isSignedIn(page), checkSession(page) -> boolean
 //   lookups: {type: {description, input, output, run(page,input)}}. input/output are schemas
 //     (src/portal/schema.js). run returns {signedIn:false} when the portal asks for sign-in, or
@@ -137,10 +138,10 @@ function fixtureAdapter(baseUrl){
 export function loadAdapter(name=process.env.PORTAL_ADAPTER||'disabled',config={baseUrl:process.env.FIXTURE_PORTAL_URL}){
  if(name==='disabled')return null;
  if(name==='fixture'){if(!config.baseUrl)throw Error('FIXTURE_PORTAL_URL is required for the fixture adapter');return fixtureAdapter(config.baseUrl);}
- // The live APAD portal. Refuses to load without APAD's authorisation reference; runs only under
- // src/live.js (npm run live), never the per-job worker. APAD_TEST_PORTAL_URL points it at the fake
- // iSPKP in test/fixtures instead (loopback only; apadAdapter refuses anything else).
- if(name==='apad')return apadAdapter({authorisation:config.authorisation??process.env.APAD_AUTHORISATION_REF,vehicleClass:config.vehicleClass??(process.env.APAD_VEHICLE_CLASS||'PRIVATE'),...((config.apadBaseUrl??process.env.APAD_TEST_PORTAL_URL)?{baseUrl:config.apadBaseUrl??process.env.APAD_TEST_PORTAL_URL}:{})});
+ // The live APAD portal: lookups only, each needing a recorded authorisation (src/portal-authorisation.js);
+ // runs only under src/live.js (npm run live), never the per-job worker. APAD_TEST_PORTAL_URL points it
+ // at the fake iSPKP in test/fixtures instead (loopback only; apadAdapter refuses anything else).
+ if(name==='apad')return apadAdapter({vehicleClass:config.vehicleClass??(process.env.APAD_VEHICLE_CLASS||'PRIVATE'),...((config.apadBaseUrl??process.env.APAD_TEST_PORTAL_URL)?{baseUrl:config.apadBaseUrl??process.env.APAD_TEST_PORTAL_URL}:{})});
  throw Error('Unknown PORTAL_ADAPTER: '+name);
 }
 
@@ -149,4 +150,4 @@ export function loadAdapter(name=process.env.PORTAL_ADAPTER||'disabled',config={
 export const fixtureCatalog=()=>{const a=fixtureAdapter('http://127.0.0.1:9');return {lookups:a.lookups,submissions:a.submissions};};
 
 // What the console and the re-authentication helper may know: no secrets.
-export const describe=a=>a?{adapter:a.name,live:!!a.live,baseUrl:a.baseUrl,loginUrl:a.loginUrl,origins:[...a.origins],lookups:Object.keys(a.lookups||{}),submissions:Object.keys(a.submissions||{})}:{adapter:'disabled',origins:[],lookups:[],submissions:[]};
+export const describe=a=>a?{adapter:a.name,live:!!a.live,needsAuthorisation:!!a.needsAuthorisation,baseUrl:a.baseUrl,loginUrl:a.loginUrl,origins:[...a.origins],lookups:Object.keys(a.lookups||{}),submissions:Object.keys(a.submissions||{})}:{adapter:'disabled',origins:[],lookups:[],submissions:[]};

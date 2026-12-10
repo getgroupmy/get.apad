@@ -15,6 +15,7 @@ import {validate,describeLookups,describeSubmissions,payloadHash} from './portal
 import {allowed} from './admin-auth.js';
 import {verifyAudit} from './audit.js';
 import {PAUSED,parsePause,pauseAccount,resumeAccount,pauseOf,endPauses} from './account-pause.js';
+import {AUTH_ADAPTERS,parseRecord,parseReason,listAuthorisations,recordAuthorisation,confirmAuthorisation,revokeAuthorisation,authorisationBlock} from './portal-authorisation.js';
 import {parseRule,ruleOf,loosens,needsTwo,firstApproval,approvalsView,describeRule} from './two-person.js';
 import {parseExpiry,writeGrant,expireGrants,MAX_DAYS as MAX_GRANT_DAYS} from './grant-expiry.js';
 import {parseAuditQuery,searchAudit,exportAudit,auditFacets} from './audit-search.js';
@@ -225,6 +226,8 @@ api.post('/v1/accounts/:id/lookup',async(r,p)=>{const {id}=r.params;if(!uuid(id)
  const {type,input}=r.body||{};const lookup=typeof type==='string'&&Object.hasOwn(ad.lookups||{},type)?ad.lookups[type]:null;
  if(!lookup)return p.code(400).send({error:'unknown_lookup'});
  const v=validate(lookup.input,input);if(!v.ok)return p.code(400).send({error:'invalid_input',fields:v.fields});
+ // A live adapter that needs APAD's authorisation runs only lookups a recorded authorisation covers.
+ if(await authorisationBlock(db,ad,{tenantId:app.tenant_id,lookup:type}))return p.code(403).send({error:'not_authorised'});
  const out=await transaction(async c=>{if(!(await liveAccount(c,app.tenant_id,id)))return 'not_active';const sess=(await c.query('SELECT status FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2',[app.tenant_id,id])).rows[0];if(!sess)return 'no_session';if(sess.status==='needs_reauth')return 'needs_reauth';
   const jobId=await enqueue(c,{tenantId:app.tenant_id,accountId:id,appId:app.id,kind:'lookup',requestedBy:'app:'+app.id,lookup:type,input:v.value});if(!jobId)return 'queue_full';
   // The audit names the client, account and lookup type, never the input.
@@ -336,6 +339,7 @@ api.post('/v1/accounts/:id/batches',{bodyLimit:262144},async(r,p)=>{const {id}=r
  const {type,items,idempotencyKey}=r.body||{};const lookup=typeof type==='string'&&Object.hasOwn(ad.lookups||{},type)?ad.lookups[type]:null;
  if(!lookup)return p.code(400).send({error:'unknown_lookup'});
  if(!Array.isArray(items)||!items.length||items.length>MAX_BATCH_ITEMS)return p.code(400).send({error:'invalid_items',max:MAX_BATCH_ITEMS});
+ if(await authorisationBlock(db,ad,{tenantId:app.tenant_id,lookup:type}))return p.code(403).send({error:'not_authorised'});
  if(idempotencyKey!==undefined&&(typeof idempotencyKey!=='string'||!IDEMPOTENCY.test(idempotencyKey)))return p.code(400).send({error:'invalid_idempotency_key'});
  const inputs=[];for(const [index,item] of items.entries()){const v=validate(lookup.input,item);if(!v.ok)return p.code(400).send({error:'invalid_input',index,fields:v.fields});inputs.push(v.value);}
  const accountId=id.toLowerCase(),requestHash=payloadHash({accountId,type,items:inputs});
@@ -504,6 +508,28 @@ api.put('/admin/approval-rule',{preHandler:write},async(r,p)=>{const {tenantId}=
   await c.query('UPDATE tenants SET two_person=$2,two_person_types=$3,two_person_changed_by=$4,two_person_changed_at=now() WHERE id=$1',[tenantId,next.twoPerson,next.types,r.actor.username]);
   await audit(c,tenantId,r.actor.username,'tenant.approval_rule',describeRule(next));return {rule:next,changed:true};});
  if(out==='not_found')return p.code(404).send({error:out});if(out==='owner_required')return p.code(403).send({error:out});return {...out.rule,changed:out.changed};});
+// Recorded APAD authorisation (src/portal-authorisation.js). A gateway owner records it; a second,
+// different named person confirms it; anyone who manages the organisation may revoke it. Records are
+// never edited.
+api.get('/admin/portal-authorisations',{preHandler:admin},async(r,p)=>{const t=tenantQuery(r,p);if(!t)return;return listAuthorisations(db,t);});
+api.post('/admin/portal-authorisations',{preHandler:owner},async(r,p)=>{const {tenantId,adapter='apad'}=r.body||{};if(!uuid(tenantId))return p.code(400).send({error:'invalid_request'});
+ if(!r.actor.id)return p.code(403).send({error:'named_user_required'});
+ if(!AUTH_ADAPTERS.includes(adapter))return p.code(400).send({error:'invalid_authorisation',fields:['adapter']});
+ const rec=parseRecord(r.body);if(rec.error)return p.code(400).send(rec);
+ if(!rec.lookups.every(t=>t.startsWith(adapter+'.')))return p.code(400).send({error:'invalid_authorisation',fields:['lookups']});
+ if(await isSandbox(tenantId))return p.code(409).send({error:'sandbox_organisation'});
+ const out=await transaction(async c=>{if(!(await c.query('SELECT 1 FROM tenants WHERE id=$1',[tenantId])).rowCount)return null;
+  const id=await recordAuthorisation(c,{tenantId,adapter,record:rec,by:r.actor.username});
+  await audit(c,tenantId,r.actor.username,'portal_authorisation.record',`${id} ${adapter} ref=${rec.reference} lookups=${rec.lookups.join(',')} ${rec.validFrom}..${rec.validUntil}`);return id;});
+ if(!out)return p.code(404).send({error:'not_found'});return p.code(201).send({id:out,status:'awaiting_confirmation'});});
+api.post('/admin/portal-authorisations/:id/confirm',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});
+ if(!r.actor.id)return p.code(403).send({error:'named_user_required'});
+ const out=await transaction(async c=>{const v=await confirmAuthorisation(c,{tenantId,id:r.params.id,by:r.actor.username});if(typeof v!=='string')await audit(c,tenantId,r.actor.username,'portal_authorisation.confirm',`${v.id} ref=${v.reference}`);return v;});
+ if(out==='not_found')return p.code(404).send({error:out});if(typeof out==='string')return p.code(409).send({error:out});return out;});
+api.post('/admin/portal-authorisations/:id/revoke',{preHandler:write},async(r,p)=>{const {tenantId,reason}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});
+ const why=parseReason(reason);if(!why)return p.code(400).send({error:'invalid_reason'});
+ const out=await transaction(async c=>{const v=await revokeAuthorisation(c,{tenantId,id:r.params.id,by:r.actor.username,reason:why});if(typeof v!=='string')await audit(c,tenantId,r.actor.username,'portal_authorisation.revoke',`${v.id} ref=${v.reference}`);return v;});
+ if(out==='not_found')return p.code(404).send({error:out});if(typeof out==='string')return p.code(409).send({error:out});return out;});
 // Searches the portal for an uncertain submission (read-only). Never resends it.
 api.post('/admin/submissions/:id/reconcile',{preHandler:write},async(r,p)=>{const {tenantId}=r.body||{};if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});if(!adapterFor(await isSandbox(tenantId)))return p.code(503).send({error:'portal_adapter_not_enabled'});
  const out=await transaction(async c=>{const sub=(await c.query('SELECT account_id,status FROM submissions WHERE tenant_id=$1 AND id=$2 FOR UPDATE',[tenantId,r.params.id])).rows[0];if(!sub)return 'not_found';if(sub.status!=='uncertain')return 'invalid_state';
