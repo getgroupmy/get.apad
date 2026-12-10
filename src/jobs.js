@@ -42,14 +42,15 @@ export async function stillAllowed(db,job){
 // Jobs of a paused account (db/021.sql) wait in the queue.
 // sandbox: true takes only sandbox organisations' jobs (src/sandbox.js), false only live ones; the
 // portal worker always passes false, so a sandbox job can never reach a portal.
-export async function claim(db,worker,{sandbox}={}){
+// tenantId+accountId (both or neither) limit the claim to one account, for the live runner.
+export async function claim(db,worker,{sandbox,tenantId=null,accountId=null}={}){
  if(typeof sandbox!=='boolean')throw Error('claim needs sandbox: true or false');
  for(let tries=0;tries<5;tries++){
   const c=await db.connect();
   try{
    await c.query('BEGIN');
-   const q=await c.query(`SELECT id FROM jobs j WHERE status='queued' AND (SELECT sandbox FROM tenants t WHERE t.id=j.tenant_id)=$1 AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.tenant_id=j.tenant_id AND r.account_id=j.account_id AND r.status='running')
-    AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.tenant_id=j.tenant_id AND a.id=j.account_id AND ${PAUSED('a')}) ORDER BY created_at FOR UPDATE OF j SKIP LOCKED LIMIT 1`,[sandbox]);
+   const q=await c.query(`SELECT id FROM jobs j WHERE status='queued' AND (SELECT sandbox FROM tenants t WHERE t.id=j.tenant_id)=$1 AND ($2::uuid IS NULL OR (j.tenant_id=$2 AND j.account_id=$3)) AND NOT EXISTS (SELECT 1 FROM jobs r WHERE r.tenant_id=j.tenant_id AND r.account_id=j.account_id AND r.status='running')
+    AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.tenant_id=j.tenant_id AND a.id=j.account_id AND ${PAUSED('a')}) ORDER BY created_at FOR UPDATE OF j SKIP LOCKED LIMIT 1`,[sandbox,tenantId,accountId]);
    if(!q.rowCount){await c.query('ROLLBACK');return null;}
    const u=await c.query(`UPDATE jobs SET status='running',worker=$2,started_at=now(),lease_until=now()+make_interval(secs=>$3) WHERE id=$1 RETURNING id,tenant_id,account_id,app_id,kind,lookup,input_ciphertext,submission_id`,[q.rows[0].id,worker,LEASE_SECONDS]);
    await c.query('COMMIT');return u.rows[0];

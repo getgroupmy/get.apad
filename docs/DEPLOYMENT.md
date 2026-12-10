@@ -42,7 +42,7 @@ NODE_ENV=production npm run preflight -- --worker
 6. **Monitoring.** Set `METRICS_TOKEN`, scrape `/metrics` from inside the network, and add the alerts in docs/OPERATIONS.md.
 7. **Logs.** Ship the JSON lines from stdout to your log store; keep them as long as your policy says (they contain addresses and usernames, never secrets or payloads).
 8. **Backups.** Schedule `scripts/backup.sh`, test `scripts/restore.sh` into a separate database, and record the audit head outside the system.
-9. **Portal.** Leave `PORTAL_ADAPTER=disabled` and `SUBMISSIONS_ENABLED=false`.
+9. **Portal.** Leave `PORTAL_ADAPTER=disabled` and `SUBMISSIONS_ENABLED=false`, unless APAD has authorised live lookups: then see docs/LIVE.md (`PORTAL_ADAPTER=apad`).
 
 ## Logging
 

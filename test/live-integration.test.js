@@ -1,0 +1,76 @@
+// The live runner end to end: API, PostgreSQL, the apad adapter and a fake iSPKP. An app queues plate
+// lookups through the API; they wait until a person has signed in to the kept page, run inside it,
+// and the app reads the typed result. The real portal is never contacted.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
+import {setTimeout as sleep} from 'node:timers/promises';
+import pg from 'pg';
+import {chromium} from 'playwright';
+import {startFakeIspkp} from './fixtures/fake-ispkp.js';
+import {loadAdapter} from '../src/portal/adapters.js';
+import {isolatedContext} from '../src/portal/guard.js';
+import {liveLoop} from '../src/live.js';
+import {claim} from '../src/jobs.js';
+
+test('apps get JPJ vehicle data by plate through the live runner',{skip:!process.env.TEST_DATABASE_URL,timeout:90000},async t=>{
+ const db=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL});t.after(()=>db.end());
+ const portal=await startFakeIspkp();t.after(()=>portal.close());
+ const secret=randomBytes(32).toString('hex'),port=31993,base='http://127.0.0.1:'+port,VAULT_KEY=randomBytes(32).toString('base64');
+ const env={...process.env,DATABASE_URL:process.env.TEST_DATABASE_URL,ADMIN_TOKEN:secret,VAULT_KEY,PORT:String(port),PORTAL_ADAPTER:'apad',APAD_AUTHORISATION_REF:'TEST-REF',APAD_TEST_PORTAL_URL:portal.url};
+ process.env.VAULT_KEY=VAULT_KEY;
+ const server=spawn(process.execPath,['src/server.js'],{env,stdio:'inherit'});t.after(()=>server.kill());
+ let ready=false;for(let i=0;i<100&&!ready;i++){try{ready=(await fetch(base+'/ready')).ok;}catch{}if(!ready)await sleep(100);}assert.ok(ready,'server starts');
+ // The per-job worker refuses a live adapter.
+ const w=spawn(process.execPath,['src/worker.js'],{env,stdio:'ignore'});assert.equal(await new Promise(r=>w.once('exit',r)),0);
+ async function req(path,{method='GET',body,status=200,key=secret}={}){const r=await fetch(base+path,{method,headers:{Authorization:'Bearer '+key,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});const data=await r.json();assert.equal(r.status,status,path+' '+JSON.stringify(data));return data;}
+ const tenantId=(await req('/admin/tenants',{method:'POST',body:{name:'Live '+randomBytes(3).toString('hex')}})).id;
+ const newAccount=label=>req('/admin/accounts',{method:'POST',body:{tenantId,label,username:'u',password:'p',consent:true,consentReference:'test'}}).then(x=>x.id);
+ const accountId=await newAccount('IBL operator'),otherAccount=await newAccount('Another operator');
+ const app=await req('/admin/apps',{method:'POST',body:{tenantId,name:'get.ride'}});
+ for(const a of [accountId,otherAccount])await req('/admin/grants',{method:'PUT',body:{tenantId,accountId:a,appId:app.id,permissions:['lookup']}});
+ const info=await req('/admin/portal');assert.equal(info.adapter,'apad');assert.equal(info.live,true);
+ assert.deepEqual((await req('/v1/lookups',{key:app.key})).map(x=>x.type),['apad.vehicle']);
+ const ask=(plate,{acc=accountId,status=202}={})=>req(`/v1/accounts/${acc}/lookup`,{method:'POST',key:app.key,body:{type:'apad.vehicle',input:{plate}},status});
+ const wait=async id=>{for(let i=0;i<200;i++){const j=await req('/v1/jobs/'+id,{key:app.key});if(!['queued','running'].includes(j.status))return j;await sleep(100);}throw Error('job did not finish');};
+ // No live page yet: there is no session, so nothing can be queued.
+ assert.equal((await ask('ABC1234',{status:409})).error,'no_session');
+
+ // The runner opens the kept page at the sign-in page.
+ const adapter=loadAdapter('apad',{authorisation:'TEST-REF',apadBaseUrl:portal.url});
+ const browser=await chromium.launch();t.after(()=>browser.close());
+ const guard=await isolatedContext(browser,adapter.origins);t.after(()=>guard.close());
+ await guard.page.goto(adapter.loginUrl);
+ let stop=false;const log={info(){},error(){},warn(){}};
+ const loop=liveLoop({db,adapter,guard,account:{tenantId,accountId},worker:'live-test',poll:100,log,stopped:()=>stop});
+ const status=async()=>(await db.query('SELECT status FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2',[tenantId,accountId])).rows[0]?.status;
+ const until=async want=>{for(let i=0;i<100;i++){if(await status()===want)return;await sleep(100);}assert.equal(await status(),want);};
+ await until('needs_reauth');
+ assert.equal((await ask('ABC1234',{status:409})).error,'needs_reauth');
+ // The person signs in in that page (the test stands in for them).
+ await guard.page.fill('#p','x');await guard.page.click('#go');await until('valid');
+
+ const found=await wait((await ask('ABC1234')).jobId);
+ assert.equal(found.status,'succeeded');
+ assert.deepEqual(found.result,{found:true,plate:'ABC1234',make:'PRO',model:'X70 1.8 TGDI PREMIUM X 2WD',yearMade:2020,registeredOn:'2020-10-07',status:'C',engineCc:1799,usageType:'AD',bodyType:'JIP',seats:5,colour:'KEL',ownerName:'TEST OWNER A/L EXAMPLE'});
+ assert.deepEqual((await wait((await ask('ZQZ00000')).jobId)).result.found,false);
+ const odd=await wait((await ask('ODD1')).jobId);assert.equal(odd.status,'failed');assert.equal(odd.error,'portal_error');
+ // Sealed at rest: neither the plate nor the owner's name is readable in the job row.
+ const row=(await db.query('SELECT input_ciphertext,output_ciphertext FROM jobs WHERE id=$1',[found.id])).rows[0];
+ assert.ok(!row.input_ciphertext.includes('ABC1234')&&!row.output_ciphertext.includes('TEST OWNER'));
+ // The runner only takes its own account's jobs.
+ await db.query("INSERT INTO browser_sessions(tenant_id,account_id,state_ciphertext,status,imported_by) VALUES($1,$2,'x','valid','test')",[tenantId,otherAccount]);
+ const theirs=(await ask('XYZ88',{acc:otherAccount})).jobId;await sleep(500);
+ assert.equal((await req('/v1/jobs/'+theirs,{key:app.key})).status,'queued');
+ assert.equal(await claim(db,'someone',{sandbox:false,tenantId,accountId}),null);
+
+ // The portal signs the person out: the session needs sign-in, queued work waits, then resumes.
+ await guard.page.reload();await until('needs_reauth');
+ assert.equal((await ask('XYZ88',{status:409})).error,'needs_reauth');
+ await guard.page.fill('#p','x');await guard.page.click('#go');await until('valid');
+ assert.equal((await wait((await ask('XYZ88')).jobId)).result.make,'MIN');
+
+ stop=true;await loop;assert.equal(await status(),'needs_reauth','stopping the runner ends the session');
+ assert.equal(portal.saves,0);assert.deepEqual(portal.verifies,['ABC1234','ZQZ00000','ODD1','XYZ88']);
+});

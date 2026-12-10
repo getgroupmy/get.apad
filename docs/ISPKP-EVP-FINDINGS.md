@@ -146,15 +146,23 @@ These and the response parser are in `src/portal/apad.js` (tests: `test/apad.tes
   account is likely limited to one live session at a time.
 
 Consequence: `src/worker.js` opens a new browser context per job from a stored `storageState`. That
-is a fresh page load, so on this portal it would always land on the sign-in page. A live adapter
-needs a different shape: a person signs in once in a browser window the gateway opened, and the
-gateway keeps that one page alive and runs lookups inside it (in-app navigation only), until the
-portal's idle timer or a second sign-in ends it. That can run headless only after the sign-in; the
-sign-in itself needs a visible window. Until that exists, and APAD has authorised it,
-`PORTAL_ADAPTER` has no `apad` choice.
+is a fresh page load, so on this portal it would always land on the sign-in page. The live adapter
+therefore runs under `src/live.js`: a person signs in once in a window the gateway opened, and the
+gateway keeps that one page and runs lookups inside it with in-app navigation only (docs/LIVE.md).
+
+## Click path to eVP Registration (observed, no writes sent)
+
+1. `#/dashboard`: tile `div.cursPoint` with text "Intermediation Business Licensing" → `#/intermediate-business-license`.
+2. Tile with text "EVP Registration" (exact, capital EVP) → `#/intermediate-business-license/evp-register`, IBL step.
+3. IBL step: a `mat-row` per licence class; the class name is in `mat-cell.mat-column-type`, the
+   choice is a `mat-radio-button` in the same row. "Next" (`button.btn_save`) is disabled until one is picked.
+4. Next → eVP Registration step with the "Add Information" button.
+
+Signed-in pages have the company selector `mat-select.loginUCls1` in the header; the sign-in page has
+`input[type="password"]`. Idle sign-out is 60 minutes (`logoutTime`). Origins the app loads from:
+the portal, `www.google.com` and `www.gstatic.com` (reCAPTCHA), `fonts.gstatic.com`, `cdnjs.cloudflare.com`.
 
 ## Open questions
-- The click path from the dashboard to eVP Registration on a fresh sign-in (selectors not yet captured).
 - Whether the stored-token failure after reload is by design or a side effect of the multi-login lock.
 - What the Save / Integration Verification step sends and returns for the JPN and JPJ identity checks.
 - Meanings of `Usage_type` codes and `Veh_status` values other than `C`.

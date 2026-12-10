@@ -1,10 +1,13 @@
-// Building blocks for a future live APAD (iSPKP) adapter. This is NOT an adapter and loadAdapter does
-// not load it: PORTAL_ADAPTER has no 'apad' choice yet (see docs/ISPKP-EVP-FINDINGS.md, "Session
-// behaviour", for why the current worker cannot drive this portal). Everything here was observed on
-// the live portal on 2026-12-10 from an operator's own signed-in session; nothing is invented.
+// The live APAD (iSPKP) adapter: vehicle data by plate, read from the portal's own eVP "Verify" check.
+// Everything here was observed on the live portal on 2026-12-10 from an operator's own signed-in
+// session (docs/ISPKP-EVP-FINDINGS.md); nothing is invented.
 //
-// The portal's eVP "Verify" button makes the portal itself ask JPJ for a vehicle by plate. The pieces
-// below describe that dialog and turn the portal's reply into a typed record.
+// This portal ends a session on any fresh page load, so the adapter is `live`: it only works inside
+// one page that a person signed in to and that has been kept open since (src/live.js). It never
+// loads an address after sign-in, never types credentials, never touches the CAPTCHA and never
+// clicks Save: the Add eVP dialog is opened, Verify is clicked, the portal's own reply is read, and
+// the dialog is cancelled.
+import {parseOrigins} from './origins.js';
 
 // Selectors of the Add eVP dialog (IBL > eVP Registration > Add Information).
 export const EVP_DIALOG={
@@ -17,7 +20,8 @@ export const EVP_DIALOG={
  // Closes the dialog without saving. An adapter must never click Save.
  cancel:'mat-dialog-container button.btn_previous:has-text("Cancel")',
 };
-// The request the page sends when Verify is clicked, for recognising its response. Never sent by us.
+// The request the page itself sends when Verify is clicked, for recognising its response. The adapter
+// never sends it.
 export const VERIFY_REQUEST={method:'PUT',path:'/iapi/integration',marker:'CheckingVehicleInfo'};
 export const JPJ_FOUND='GLB000000I',JPJ_NOT_FOUND='VEL000001E';
 
@@ -58,4 +62,65 @@ export function parseVehicleResponse(body,plate){
  return {found:true,plate,make:str(r.Vehicle_make),model:str(r.Vehicle_model),yearMade:int(r.Year_made),registeredOn:str(r.Reg_date),
   status:str(r.Veh_status),engineCc:int(r.Engine_displacement),usageType:str(r.Usage_type),bodyType:str(r.Body_type),
   seats:int(r.Seating_capacity),colour:str(r.Colour),ownerName:str(r.Owner_name)};
+}
+
+export const APAD_ORIGIN='https://ispkp.apad.gov.my';
+// The sign-in page's "I'm not a robot" check loads from these. The person signing in needs them.
+export const CAPTCHA_ORIGINS=['https://www.google.com','https://www.gstatic.com'];
+const LOOPBACK=new Set(['localhost','127.0.0.1']);
+
+// authorisation: APAD's reference for this gateway's use of the portal. Required (CLAUDE.md).
+// vehicleClass: which licence class row to pick in the IBL step to reach eVP Registration.
+export function apadAdapter({authorisation,vehicleClass='PRIVATE',baseUrl=APAD_ORIGIN}={}){
+ if(!String(authorisation||'').trim())throw Error('APAD_AUTHORISATION_REF is required for the apad adapter: live portal use needs APAD authorisation');
+ if(!/^[A-Z0-9 -]{1,40}$/.test(vehicleClass))throw Error('APAD_VEHICLE_CLASS is not a valid class name');
+ const base=new URL(baseUrl),test=base.protocol==='http:'&&LOOPBACK.has(base.hostname);
+ if(base.origin!==APAD_ORIGIN&&!test)throw Error('The apad adapter only targets '+APAD_ORIGIN);
+ const origins=parseOrigins(test?[base.origin]:[base.origin,...CAPTCHA_ORIGINS]);
+ // Signed in: the company selector of the signed-in header is there and the password field is not.
+ const isSignedIn=page=>page.evaluate(()=>!document.querySelector('input[type="password"]')&&!!document.querySelector('mat-select.loginUCls1'));
+ const add=page=>page.locator(EVP_DIALOG.open);
+ const closeDialog=async page=>{const c=page.locator(EVP_DIALOG.cancel);if(await c.count()){await c.click();await page.locator(EVP_DIALOG.dialog).waitFor({state:'detached',timeout:5000});}};
+ // Dashboard > Intermediation Business Licensing > EVP Registration > pick the class > Next. In-app
+ // navigation only: a page load would end the session. Nothing on this path saves anything.
+ async function openEvpStep(page){
+  await page.evaluate(()=>{location.hash='#/dashboard';});
+  await page.getByText('Intermediation Business Licensing',{exact:true}).click({timeout:15000});
+  await page.getByText('EVP Registration',{exact:true}).click({timeout:15000});
+  const row=page.locator('mat-row',{has:page.locator('mat-cell.mat-column-type',{hasText:new RegExp('^\\s*'+vehicleClass+'\\s*$')})});
+  await row.locator('mat-radio-button').click({timeout:15000});
+  await page.locator('button.btn_save',{hasText:'Next'}).click();
+  await add(page).waitFor({state:'visible',timeout:15000});
+ }
+ const isVerify=r=>r.request().method()===VERIFY_REQUEST.method&&new URL(r.url()).pathname===VERIFY_REQUEST.path&&String(r.request().postData()||'').includes(VERIFY_REQUEST.marker);
+ return {
+  name:'apad',live:true,baseUrl:base.origin,origins,loginUrl:base.origin+'/apad/',authorisation:String(authorisation).trim(),isSignedIn,
+  // No navigation: on this portal a page load is a sign-out.
+  checkSession:isSignedIn,
+  lookups:{
+   'apad.vehicle':{
+    description:'Vehicle details from JPJ by plate number, through the iSPKP eVP Verify check.',
+    input:vehicleInput,output:vehicleOutput,
+    async run(page,{plate}){
+     if(!(await isSignedIn(page)))return {signedIn:false};
+     try{
+      await closeDialog(page);
+      if(!(await add(page).isVisible()))await openEvpStep(page);
+      await add(page).click();
+      await page.locator(EVP_DIALOG.plate).fill(plate);
+      const [response]=await Promise.all([page.waitForResponse(isVerify,{timeout:45000}),page.locator(EVP_DIALOG.verify).click()]);
+      const record=parseVehicleResponse(await response.text(),plate);
+      await closeDialog(page);
+      return {signedIn:true,record};
+     }catch(e){
+      // The portal's idle timer may have signed the person out part-way.
+      if(!(await isSignedIn(page).catch(()=>true)))return {signedIn:false};
+      await closeDialog(page).catch(()=>{});
+      throw e;
+     }
+    },
+   },
+  },
+  submissions:{},
+ };
 }
