@@ -1,10 +1,10 @@
 # Portal sessions and the worker
 
-There is **no adapter for the live APAD portal**. The default `PORTAL_ADAPTER=disabled` means the
-worker exits at once, no portal jobs run, and the session routes return 503. The only other adapter,
-`fixture`, drives a local test portal on a loopback address (used by the tests). An APAD adapter
-will be added only after APAD has authorised this gateway and its selectors have been discovered
-with an authorised test account. No selectors are invented.
+The default `PORTAL_ADAPTER=disabled` means the worker exits at once, no portal jobs run, and the
+session routes return 503. `fixture` drives a local test portal on a loopback address (used by the
+tests). `apad` is the live iSPKP portal, lookups only: it needs `APAD_AUTHORISATION_REF` and runs
+under the live runner, not the worker described here, because that portal's session cannot be stored
+(docs/LIVE.md). No selectors are invented.
 
 ## How it fits together
 - **Manual re-authentication.** A person runs `GATEWAY_URL=https://gateway npm run reauth -- --tenant <id> --account <id>`
@@ -47,9 +47,9 @@ enum; every field required, `nullable` for "may be empty", unknown fields reject
   so they are never stored (unexpected failures are `portal_error`, plus the error class name).
 - The audit records the client, account and lookup type, never the input.
 
-The lookups today are `fixture.record` and `fixture.evp_vehicle_check` (docs/EVP.md), which exist for tests. **No APAD lookup
-types are defined**: their inputs, outputs and selectors will come from the real portal, studied with an
-authorised test account using the discovery kit (docs/DISCOVERY.md).
+The fixture's lookups are `fixture.record` and `fixture.evp_vehicle_check` (docs/EVP.md), which exist for
+tests. The apad adapter has one, `apad.vehicle` (docs/LIVE.md). Any further APAD lookup's inputs, outputs
+and selectors must come from the real portal, studied with an authorised account (docs/DISCOVERY.md).
 
 ### Vehicle data by plate number
 A lookup that finds a vehicle by its plate takes exactly one input field, `plate`: uppercase letters
@@ -58,7 +58,8 @@ and digits, no spaces or hyphens (`^[A-Z0-9]{2,12}$`). Clients find it by that s
 The SDK normalises what people type (`"wxy 1234"` → `WXY1234`); the gateway itself refuses anything
 else rather than guessing. `fixture.evp_vehicle_check` follows this convention. Its output fields
 are those of the live portal's Verify reply (`src/portal/apad.js`), plus `classGroup`, but its data is
-made up and it only runs against the test portal. Like any lookup,
+made up and it only runs against the test portal. `apad.vehicle` (docs/LIVE.md) returns the same fields
+from the live portal, without `classGroup`. Like any lookup,
 it needs the lookup permission on the account, and the plate is never written to the audit or the
 logs.
 

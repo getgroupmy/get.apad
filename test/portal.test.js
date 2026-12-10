@@ -11,6 +11,6 @@ test('stored sessions keep only cookies and storage for approved origins',()=>{
  const o=parseOrigins('https://app.portal.example');
  const s=filterState({cookies:[{name:'a',value:'1',domain:'app.portal.example'},{name:'b',value:'2',domain:'.portal.example'},{name:'c',value:'3',domain:'tracker.example'},{name:'d',value:'4',domain:'evilportal.example'},{name:'e'}],origins:[{origin:'https://app.portal.example',localStorage:[]},{origin:'https://tracker.example',localStorage:[]}]},o);
  assert.deepEqual(s.cookies.map(c=>c.name),['a','b']);assert.deepEqual(s.origins.map(x=>x.origin),['https://app.portal.example']);});
-test('no live APAD adapter exists and the fixture adapter refuses non-loopback hosts',()=>{
- assert.equal(loadAdapter('disabled'),null);assert.throws(()=>loadAdapter('apad'),/No adapter for the live APAD portal/);
+test('unknown adapters are refused, apad needs authorisation, and the fixture adapter refuses non-loopback hosts',()=>{
+ assert.equal(loadAdapter('disabled'),null);assert.throws(()=>loadAdapter('nope'),/Unknown PORTAL_ADAPTER/);assert.throws(()=>loadAdapter('apad',{authorisation:''}),/APAD_AUTHORISATION_REF is required/);
  assert.throws(()=>loadAdapter('fixture',{baseUrl:'https://portal.example'}),/loopback/);assert.equal(loadAdapter('fixture',{baseUrl:'http://127.0.0.1:1234'}).name,'fixture');});

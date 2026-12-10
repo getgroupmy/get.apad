@@ -31,6 +31,8 @@ export function checkConfig(env=process.env,{role='api'}={}){
  }catch{fail('DATABASE_URL is not a valid URL',true);}
  // Portal
  if(env.PORTAL_ADAPTER==='fixture')fail('PORTAL_ADAPTER=fixture drives a local test portal only');
+ if(env.PORTAL_ADAPTER==='apad'&&!String(env.APAD_AUTHORISATION_REF||'').trim())fail('PORTAL_ADAPTER=apad needs APAD_AUTHORISATION_REF: live portal use requires APAD authorisation',true);
+ if(env.APAD_TEST_PORTAL_URL)fail('APAD_TEST_PORTAL_URL is for tests only');
  if(env.SUBMISSIONS_ENABLED==='true'&&(!env.PORTAL_ADAPTER||env.PORTAL_ADAPTER==='disabled'))warnings.push('SUBMISSIONS_ENABLED=true has no effect while the portal adapter is disabled');
  if(env.VAULT_PREVIOUS_KEYS)warnings.push('VAULT_PREVIOUS_KEYS is set: finish the key rotation (npm run rotate-vault-key -- --check) and remove the old keys');
  if(!['fatal','error','warn','info','debug','trace','silent',undefined,''].includes(env.LOG_LEVEL))fail('LOG_LEVEL must be one of fatal, error, warn, info, debug, silent',true);

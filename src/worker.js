@@ -183,6 +183,7 @@ async function main(){
  for(const w of enforceConfig(process.env,{role:'worker'}))log.warn({check:'config'},w);
  const adapter=loadAdapter();
  if(!adapter){log.info('Portal adapter disabled (PORTAL_ADAPTER=disabled); the worker has nothing to do.');return;}
+ if(adapter.live){log.info({adapter:adapter.name},'This adapter needs a kept-open signed-in page; run `npm run live` instead. The worker has nothing to do.');return;}
  const db=new pg.Pool({connectionString:process.env.DATABASE_URL});
  const worker=process.env.WORKER_ID||'worker-'+randomBytes(4).toString('hex');
  const concurrency=Math.max(1,Number(process.env.WORKER_CONCURRENCY||1)),poll=Number(process.env.WORKER_POLL_MS||1000);

@@ -98,4 +98,5 @@ captures the test portal, generates a draft plate lookup, and runs it against bo
 2. Move the lookup into a real adapter in `src/portal/adapters.js`, with fixture tests built from the
    replay pages.
 3. Register the adapter only once APAD's authorisation and the authenticated workflow are confirmed.
-   Until then `PORTAL_ADAPTER` stays `disabled` in every deployment.
+   Until then `PORTAL_ADAPTER` stays `disabled` in every deployment. (The `apad` adapter's one lookup
+   was studied by hand instead: docs/ISPKP-EVP-FINDINGS.md.)

@@ -7,5 +7,7 @@ The foundation is not production ready. Never enable live portal operations unti
 4. Add typed lookup adapters and fixture tests. Restrict outbound navigation to approved portal origins.
 5. Add draft/approval/submission workflow with payload hash, explicit human approval, idempotency and reconciliation of uncertain results. Never blindly retry submissions.
 6. Add webhooks with signing, deployment TLS, backup/restore, key rotation and monitoring.
+## Live APAD lookups
+`PORTAL_ADAPTER=apad` (src/portal/apad.js, src/live.js, docs/LIVE.md) is lookups only and needs `APAD_AUTHORISATION_REF`. The portal's sign-in has a CAPTCHA, so a person signs in; the runner then works inside that one kept page. A lookup never clicks Save in the portal.
 ## Invariants
 Every request and job must check tenant, app, account and scope; recheck grants at execution. No application receives portal credentials. No secrets in logs or API responses except newly issued app key. Default deny.
