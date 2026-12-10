@@ -30,6 +30,9 @@ The API needs the same `PORTAL_ADAPTER` and `APAD_AUTHORISATION_REF`. `APAD_VEHI
    signing in. There is no unattended sign-in.
 3. Once signed in, the account's session shows as valid and the runner takes that account's queued
    lookups one at a time. Everything after sign-in is unattended.
+   A lookup that runs past the job timeout (`WORKER_JOB_TIMEOUT_MS`, default 60 s) fails with
+   `job_timeout`; its steps cannot be cancelled, so the runner takes no further job until they have
+   stopped acting in the page.
 4. When the portal signs the person out (its idle timer is 60 minutes; a sign-in elsewhere with the
    same user probably does it too), the session shows "Sign-in needed", new lookups are refused with
    `needs_reauth`, and queued ones wait. Sign in again in the same window to resume. The runner does

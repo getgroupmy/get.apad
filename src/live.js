@@ -34,7 +34,10 @@ const setSession=(db,{tenantId,accountId},status,by)=>db.query("INSERT INTO brow
 
 // Runs one claimed job in the kept page. Same rules as the worker (src/worker.js): grants rechecked,
 // input and result checked against the lookup's type, errors stored as codes only.
-export async function runLiveJob({db,adapter,worker,guard},job){
+// A job that runs past jobTimeoutMs is failed with job_timeout, but its steps cannot be cancelled and
+// may still be acting in the page. They are left in busy.pending, and liveLoop claims nothing more
+// until they have settled, so two lookups never act in the shared page at once.
+export async function runLiveJob({db,adapter,worker,guard,jobTimeoutMs=JOB_TIMEOUT_MS,busy={}},job){
  const page=guard.page,fail=(error,result=null)=>finish(db,job.id,worker,{status:'failed',error,result});
  const lease=setInterval(()=>renew(db,job.id,worker).catch(()=>{}),30000);
  try{
@@ -50,7 +53,10 @@ export async function runLiveJob({db,adapter,worker,guard},job){
    if(!v.ok)return fail('invalid_input');
    input=v.value;
   }
-  const outcome=await withTimeout(lookup?lookup.run(page,input):adapter.checkSession(page).then(s=>({signedIn:s})),JOB_TIMEOUT_MS);
+  const work=lookup?lookup.run(page,input):adapter.checkSession(page).then(s=>({signedIn:s}));
+  busy.pending=work.then(()=>{},()=>{});
+  const outcome=await withTimeout(work,jobTimeoutMs);
+  busy.pending=null;
   const result={signedIn:!!outcome.signedIn,blockedOrigins:guard.blocked};
   if(guard.navigationBlocked())return fail('navigation_blocked',result);
   if(!outcome.signedIn){
@@ -73,19 +79,25 @@ export async function runLiveJob({db,adapter,worker,guard},job){
 
 // Watches the kept page and runs the account's queued jobs in it until stopped() is true. While the
 // page is not signed in, nothing is claimed: jobs wait in the queue for the person to sign in.
-export async function liveLoop({db,adapter,guard,account,worker,poll=1000,log,stopped}){
- let wasSignedIn=null,lastBeat=0;
+export async function liveLoop({db,adapter,guard,account,worker,poll=1000,log,stopped,jobTimeoutMs=JOB_TIMEOUT_MS}){
+ let wasSignedIn=null,lastBeat=0,waitingLogged=false;const busy={pending:null};
  try{
   while(!stopped()){
    const now=await signedIn(guard.page,adapter);
    if(now!==wasSignedIn){wasSignedIn=now;await setSession(db,account,now?'valid':'needs_reauth',worker);log.info(account,now?'signed in: running lookups':'not signed in: sign in in the browser window');}
    if(Date.now()-lastBeat>10000){lastBeat=Date.now();await db.query('INSERT INTO worker_heartbeats(worker,adapter,running) VALUES($1,$2,0) ON CONFLICT(worker) DO UPDATE SET adapter=EXCLUDED.adapter,seen_at=now()',[worker,adapter.name]).catch(()=>{});}
+   // A timed-out job's steps are still running in the page: wait for them before taking another job.
+   if(busy.pending){
+    const settled=await Promise.race([busy.pending.then(()=>true),sleep(Math.min(poll,2000)).then(()=>false)]);
+    if(!settled){if(!waitingLogged){waitingLogged=true;log.warn(account,'a timed-out lookup is still running in the page: waiting for it before the next job');}continue;}
+    busy.pending=null;waitingLogged=false;continue;
+   }
    if(!now){await sleep(Math.min(poll,2000));continue;}
    await expireLeases(db);
    const job=await claim(db,worker,{sandbox:false,...account});
    if(!job){await sleep(poll);continue;}
    const t=Date.now();
-   await runLiveJob({db,adapter,worker,guard},job).catch(e=>log.error({jobId:job.id,err:errorInfo(e)},'job crashed'));
+   await runLiveJob({db,adapter,worker,guard,jobTimeoutMs,busy},job).catch(e=>log.error({jobId:job.id,err:errorInfo(e)},'job crashed'));
    const row=(await db.query('SELECT status,error FROM jobs WHERE id=$1',[job.id]).catch(()=>({rows:[]}))).rows[0];
    log.info({jobId:job.id,kind:job.kind,status:row?.status,error:row?.error||undefined,ms:Date.now()-t},'job finished');
   }

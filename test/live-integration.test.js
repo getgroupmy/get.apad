@@ -8,7 +8,7 @@ import {randomBytes} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
 import pg from 'pg';
 import {chromium} from 'playwright';
-import {startFakeIspkp} from './fixtures/fake-ispkp.js';
+import {startFakeIspkp,SLOW_MS} from './fixtures/fake-ispkp.js';
 import {loadAdapter} from '../src/portal/adapters.js';
 import {isolatedContext} from '../src/portal/guard.js';
 import {liveLoop} from '../src/live.js';
@@ -33,7 +33,7 @@ test('apps get JPJ vehicle data by plate through the live runner',{skip:!process
  const info=await req('/admin/portal');assert.equal(info.adapter,'apad');assert.equal(info.live,true);
  assert.deepEqual((await req('/v1/lookups',{key:app.key})).map(x=>x.type),['apad.vehicle']);
  const ask=(plate,{acc=accountId,status=202}={})=>req(`/v1/accounts/${acc}/lookup`,{method:'POST',key:app.key,body:{type:'apad.vehicle',input:{plate}},status});
- const wait=async id=>{for(let i=0;i<200;i++){const j=await req('/v1/jobs/'+id,{key:app.key});if(!['queued','running'].includes(j.status))return j;await sleep(100);}throw Error('job did not finish');};
+ const wait=async(id,ms=100)=>{for(let i=0;i<20000/ms;i++){const j=await req('/v1/jobs/'+id,{key:app.key});if(!['queued','running'].includes(j.status))return j;await sleep(ms);}throw Error('job did not finish');};
  // No live page yet: there is no session, so nothing can be queued.
  assert.equal((await ask('ABC1234',{status:409})).error,'no_session');
 
@@ -43,7 +43,7 @@ test('apps get JPJ vehicle data by plate through the live runner',{skip:!process
  const guard=await isolatedContext(browser,adapter.origins);t.after(()=>guard.close());
  await guard.page.goto(adapter.loginUrl);
  let stop=false;const log={info(){},error(){},warn(){}};
- const loop=liveLoop({db,adapter,guard,account:{tenantId,accountId},worker:'live-test',poll:100,log,stopped:()=>stop});
+ const loop=liveLoop({db,adapter,guard,account:{tenantId,accountId},worker:'live-test',poll:100,log,stopped:()=>stop,jobTimeoutMs:SLOW_MS-2000});
  const status=async()=>(await db.query('SELECT status FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2',[tenantId,accountId])).rows[0]?.status;
  const until=async want=>{for(let i=0;i<100;i++){if(await status()===want)return;await sleep(100);}assert.equal(await status(),want);};
  await until('needs_reauth');
@@ -71,6 +71,14 @@ test('apps get JPJ vehicle data by plate through the live runner',{skip:!process
  await guard.page.fill('#p','x');await guard.page.click('#go');await until('valid');
  assert.equal((await wait((await ask('XYZ88')).jobId)).result.make,'MIN');
 
+ // A lookup that outlasts the job timeout fails, and the next one waits until it has stopped acting in
+ // the page: the two never overlap.
+ const slow=(await ask('SLOW1')).jobId,next=(await ask('ABC1234')).jobId;
+ // Polled once a second: the API allows each client 2 requests a second.
+ assert.equal((await wait(slow,1000)).error,'job_timeout');
+ assert.equal((await wait(next,1000)).result.plate,'ABC1234');
+ assert.equal(portal.maxActive,1,'one Verify at a time in the kept page');
+
  stop=true;await loop;assert.equal(await status(),'needs_reauth','stopping the runner ends the session');
- assert.equal(portal.saves,0);assert.deepEqual(portal.verifies,['ABC1234','ZQZ00000','ODD1','XYZ88']);
+ assert.equal(portal.saves,0);assert.deepEqual(portal.verifies,['ABC1234','ZQZ00000','ODD1','XYZ88','SLOW1','ABC1234']);
 });

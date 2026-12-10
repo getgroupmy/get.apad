@@ -39,8 +39,10 @@ function dialog(){
 window.addEventListener('hashchange',render);render();
 </script>`;
 
+// SLOW1's reply takes SLOW_MS, so a test can make a lookup outlast the job timeout.
+export const SLOW_MS=6000;
 export async function startFakeIspkp(){
- const verifies=[];let saves=0;
+ const verifies=[];let saves=0,active=0,maxActive=0;
  const server=createServer((req,res)=>{
   const url=new URL(req.url,'http://x');
   if(req.method==='GET'&&url.pathname==='/apad/'){res.writeHead(200,{'Content-Type':'text/html'});return res.end(PAGE);}
@@ -48,12 +50,14 @@ export async function startFakeIspkp(){
   if(req.method==='PUT'&&url.pathname==='/iapi/integration'){
    let body='';req.on('data',c=>body+=c);req.on('end',()=>{
     const plate=JSON.parse(body).json.Veh_reg_no,v=FAKE_VEHICLES[plate];verifies.push(plate);
+    // How many Verify requests are open at once: more than one means two lookups shared the page.
+    active++;maxActive=Math.max(maxActive,active);
     const out={Response_code:v?'GLB000000I':plate==='ODD1'?'XXX000009E':'VEL000001E',Veh_reg_no:plate==='WRONG1'?'OTHER9':plate,...Object.fromEntries(FIELDS.map(f=>[f,v?.[f]??null])),Overall_length:v?'0':null,BG1:v?'0':null};
-    res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(out));});
+    setTimeout(()=>{active--;res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(out));},plate==='SLOW1'?SLOW_MS:0);});
    return;
   }
   res.writeHead(404);res.end();
  });
  const port=await new Promise(r=>server.listen(0,'127.0.0.1',()=>r(server.address().port)));
- return {url:`http://127.0.0.1:${port}`,verifies,get saves(){return saves;},close:()=>new Promise(r=>{server.closeAllConnections?.();server.close(()=>r());})};
+ return {url:`http://127.0.0.1:${port}`,verifies,get saves(){return saves;},get maxActive(){return maxActive;},close:()=>new Promise(r=>{server.closeAllConnections?.();server.close(()=>r());})};
 }
