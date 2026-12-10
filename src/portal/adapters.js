@@ -18,7 +18,7 @@
 //     Anything else, including any error or timeout, is treated as an uncertain outcome.
 //     reconcile is read-only and returns {signedIn:false} or {signedIn:true,found,receipt}.
 import {parseOrigins} from './origins.js';
-import {vehicleCheck,registration,classGroup,sandboxVehicle,sandboxReceipt as evpSandboxReceipt} from './evp.js';
+import {vehicleCheck,registration,classGroup,notFoundVehicle,sandboxVehicle,sandboxReceipt as evpSandboxReceipt} from './evp.js';
 
 // The fixture's selectors and lookup types belong to test/fixtures/fake-portal.js, not to APAD.
 function fixtureAdapter(baseUrl){
@@ -50,45 +50,22 @@ function fixtureAdapter(baseUrl){
      return {signedIn:true,record:{found:true,reference:await text(page,'reference'),status:await text(page,'status'),validUntil:validUntil||null}};
     },
    },
-   // Vehicle lookup by plate number. Convention for every adapter: a plate lookup takes exactly
-   // {plate}, uppercase letters and digits with spaces removed (the SDK normalises it). The output
-   // fields here are the fixture's own; a real adapter's come from the real portal page.
-   'fixture.vehicle':{
-    description:'Test-only vehicle lookup by plate number on the fixture portal.',
-    input:{plate:{type:'string',pattern:/^[A-Z0-9]{2,12}$/,maxLength:12,description:'Plate number, uppercase, no spaces'}},
-    output:{
-     found:{type:'boolean'},
-     plate:{type:'string',maxLength:12},
-     status:{type:'enum',values:['active','expired','suspended'],nullable:true},
-     validUntil:{type:'date',nullable:true},
-     vehicleType:{type:'string',maxLength:40,nullable:true},
-    },
-    async run(page,{plate}){
-     const url=new URL('/vehicles',base);url.searchParams.set('plate',plate);
-     await page.goto(url.href,{waitUntil:'domcontentloaded'});
-     if(!(await isSignedIn(page)))return {signedIn:false};
-     if(await page.locator('[data-fixture="not-found"]').count())return {signedIn:true,record:{found:false,plate,status:null,validUntil:null,vehicleType:null}};
-     const v=async f=>(await page.locator(`[data-fixture="vehicle"] [data-field="${f}"]`).textContent())?.trim()??'';
-     return {signedIn:true,record:{found:true,plate:await v('plate'),status:await v('status'),validUntil:(await v('valid-until'))||null,vehicleType:(await v('vehicle-type'))||null}};
-    },
-   },
    // eVP vehicle check (src/portal/evp.js): the fixture's Verify form. Reads only the fields it declares;
    // the address, chassis and engine number on the page are never read.
    'fixture.evp_vehicle_check':{...vehicleCheck,sandboxRecord:sandboxVehicle,
-    async run(page,{vehicleRegNo}){
+    async run(page,{plate}){
      await page.goto(base.origin+'/evp',{waitUntil:'domcontentloaded'});
      if(!(await isSignedIn(page)))return {signedIn:false};
-     await page.fill('#evp-regno',vehicleRegNo);
+     await page.fill('#evp-regno',plate);
      await Promise.all([page.waitForURL('**/evp/check**',{waitUntil:'domcontentloaded'}),page.click('#evp-verify')]);
      if(!(await isSignedIn(page)))return {signedIn:false};
-     const empty={found:false,vehicleRegNo,make:null,model:null,yearMade:null,engineCc:null,regDate:null,bodyType:null,usageType:null,seatingCapacity:null,ownerName:null,classGroup:null};
-     if(await page.locator('[data-fixture="not-found"]').count())return {signedIn:true,record:empty};
+     if(await page.locator('[data-fixture="not-found"]').count())return {signedIn:true,record:notFoundVehicle(plate)};
      const f=async k=>((await page.locator(`[data-fixture="evp-vehicle"] [data-field="${k}"]`).textContent())??'').trim()||null;
      // A number the page shows as anything but digits stays text, so the record fails its type and is not returned.
      const int=s=>s!==null&&/^\d+$/.test(s)?Number(s):s;
      const bodyType=await f('body-type');
-     return {signedIn:true,record:{found:true,vehicleRegNo:await f('regno'),make:await f('make'),model:await f('model'),yearMade:int(await f('year-made')),engineCc:int(await f('engine-cc')),
-      regDate:await f('reg-date'),bodyType,usageType:await f('usage-type'),seatingCapacity:int(await f('seating-capacity')),ownerName:await f('owner-name'),classGroup:classGroup(bodyType)}};
+     return {signedIn:true,record:{found:true,plate:await f('regno'),make:await f('make'),model:await f('model'),yearMade:int(await f('year-made')),registeredOn:await f('registered-on'),
+      status:await f('status'),engineCc:int(await f('engine-cc')),usageType:await f('usage-type'),bodyType,seats:int(await f('seats')),colour:await f('colour'),ownerName:await f('owner-name'),classGroup:classGroup(bodyType)}};
     },
    },
   },

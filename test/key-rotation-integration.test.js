@@ -46,7 +46,7 @@ test('key rotation with overlap',{skip:!process.env.TEST_DATABASE_URL,timeout:12
  assert.deepEqual(r.data.map(x=>x.id),[acct],'the old key reaches the same accounts');
  r=await call('/v1/accounts',{key:R1.key});assert.equal(r.status,200);assert.equal(r.headers.get('x-getapad-key-expires'),null);
  // Grant checks work with the old key too.
- assert.notEqual((await call(`/v1/accounts/${acct}/lookup`,{method:'POST',key:A.key,body:{type:'fixture.vehicle',input:{plate:'WXY1234'}}})).status,401);
+ assert.notEqual((await call(`/v1/accounts/${acct}/lookup`,{method:'POST',key:A.key,body:{type:'fixture.evp_vehicle_check',input:{plate:'WXY1234'}}})).status,401);
  // The SDK exposes the expiry.
  const old=new GetApadClient({baseUrl:base,apiKey:A.key}),cur=new GetApadClient({baseUrl:base,apiKey:R1.key});
  assert.equal(old.keyExpiresAt,null);await old.listAccounts();assert.equal(old.keyExpiresAt.toISOString(),until.toISOString());

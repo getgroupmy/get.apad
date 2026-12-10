@@ -25,10 +25,10 @@ test('eVP types in a sandbox',{skip:!process.env.TEST_DATABASE_URL,timeout:12000
  const types=await apad.listLookups();assert.ok(types.some(l=>l.type==='fixture.evp_vehicle_check'));
  const st=(await apad.submissionTypes()).find(s=>s.type==='fixture.evp_registration');
  assert.match(st.rules,/SYARIKAT/);assert.equal(st.payload.vehicleClass.values.length,4);assert.equal(st.payload.ownerIsDriver.type,'boolean');
- const job=await apad.lookupAndWait(A,'fixture.evp_vehicle_check',{vehicleRegNo:'WXY1234'},{intervalMs:100,timeoutMs:20000});
+ const job=await apad.lookupAndWait(A,'fixture.evp_vehicle_check',{plate:'WXY1234'},{intervalMs:100,timeoutMs:20000});
  assert.equal(job.status,'succeeded');assert.ok(validate(vehicleCheck.output,job.result).ok,JSON.stringify(job.result));assert.equal(job.result.ownerName,'SANDBOX OWNER');
- assert.equal((await apad.lookupAndWait(A,'fixture.evp_vehicle_check',{vehicleRegNo:'SBX404'},{intervalMs:100})).result.found,false);
- assert.equal((await apad.lookupVehicleByPlate(A,'wxy 1234',{intervalMs:100})).status,'succeeded','the plate lookup is still unambiguous');
+ assert.equal((await apad.lookupAndWait(A,'fixture.evp_vehicle_check',{plate:'SBX404'},{intervalMs:100})).result.found,false);
+ assert.equal((await apad.lookupVehicleByPlate(A,'wxy 1234',{intervalMs:100})).status,'succeeded','lookupVehicleByPlate finds the eVP check');
 
  const payload={vehicleRegNo:'WXY1234',vehicleClass:'PERSENDIRIAN MOTOKAR INDIVIDU',operationalState:'Selangor',ownerName:'SANDBOX OWNER',ownerPhone:'+60123456789',applicationDate:'2026-12-01',ownerIdType:'NO KAD PENGENALAN',ownerIdNumber:'900101-14-5678',ownerIsDriver:true};
  let n=0;const draft=p=>apad.createDraft(A,{type:'fixture.evp_registration',idempotencyKey:`evp-${++n}-${sfx}`,payload:p});

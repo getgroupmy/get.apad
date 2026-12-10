@@ -28,5 +28,5 @@ test('schemas are described without RegExp objects',()=>{
  assert.deepEqual(JSON.parse(JSON.stringify(describeSchema(S))),describeSchema(S));
  assert.deepEqual(describeLookups(null),[]);
  const l=describeLookups(loadAdapter('fixture',{baseUrl:'http://127.0.0.1:9'}));
- assert.deepEqual(l.map(x=>x.type),['fixture.record','fixture.vehicle','fixture.evp_vehicle_check']);assert.deepEqual(Object.keys(l[0].output),['found','reference','status','validUntil']);
+ assert.deepEqual(l.map(x=>x.type),['fixture.record','fixture.evp_vehicle_check']);assert.deepEqual(Object.keys(l[0].output),['found','reference','status','validUntil']);
 });

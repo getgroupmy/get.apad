@@ -52,18 +52,18 @@ test('SDK lookups, plate lookups, submissions and verified webhooks against Post
  const apad=new GetApadClient({baseUrl:base,apiKey:app.key});
  assert.ok(!JSON.stringify(apad).includes(app.key),'key not serialised');
  assert.deepEqual((await apad.listAccounts()).map(a=>a.id),[account]);
- assert.deepEqual((await apad.listLookups()).map(l=>l.type),['fixture.record','fixture.vehicle','fixture.evp_vehicle_check']);
+ assert.deepEqual((await apad.listLookups()).map(l=>l.type),['fixture.record','fixture.evp_vehicle_check']);
 
  const rec=await apad.lookupAndWait(account,'fixture.record',{reference:'ABC-123'},{intervalMs:200});
  assert.equal(rec.status,'succeeded');assert.deepEqual(rec.result,{found:true,reference:'ABC-123',status:'active',validUntil:'2027-01-31'});
 
  // Vehicle data by plate: the SDK normalises the plate and finds the plate lookup itself.
  const car=await apad.lookupVehicleByPlate(account,' wxy 1234',{intervalMs:200});
- assert.equal(car.status,'succeeded');assert.deepEqual(car.result,{found:true,plate:'WXY1234',status:'active',validUntil:'2027-03-31',vehicleType:'Bus'});
- const missing=await apad.lookupVehicleByPlate(account,'zz-9',{type:'fixture.vehicle',intervalMs:200});assert.equal(missing.result.found,false);
- assert.ok(portal.lookups.includes('plate:WXY1234')&&portal.lookups.includes('plate:ZZ9'));
+ assert.equal(car.status,'succeeded');assert.deepEqual(car.result,{found:true,plate:'WXY1234',make:'HIN',model:'TEST BUS',yearMade:2019,registeredOn:'2019-02-14',status:'A',engineCc:7961,usageType:'AB',bodyType:'BAS',seats:40,colour:'PTH',ownerName:'ALICE TAN',classGroup:null});
+ const missing=await apad.lookupVehicleByPlate(account,'zz-9',{type:'fixture.evp_vehicle_check',intervalMs:200});assert.equal(missing.result.found,false);
+ assert.ok(portal.lookups.includes('evp:WXY1234')&&portal.lookups.includes('evp:ZZ9'));
  await assert.rejects(apad.lookupVehicleByPlate(account,'!'),e=>e instanceof GetApadError&&e.code==='invalid_plate');
- await assert.rejects(apad.lookup(account,'fixture.vehicle',{plate:'wxy 1234'}),e=>e.status===400);
+ await assert.rejects(apad.lookup(account,'fixture.evp_vehicle_check',{plate:'wxy 1234'}),e=>e.status===400);
  // Typed errors for missing access.
  await assert.rejects(new GetApadClient({baseUrl:base,apiKey:bare.key}).lookupVehicleByPlate(account,'WXY1234'),e=>e.status===403);
  await assert.rejects(new GetApadClient({baseUrl:base,apiKey:'gak_wrong'}).listAccounts(),e=>e.status===401);

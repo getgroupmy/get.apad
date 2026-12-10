@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {vehicleInput,vehicleOutput} from '../src/portal/apad.js';
 import {VEHICLE_CLASSES,ID_TYPES,classGroup,classesFor,vehicleCheck,registration,sandboxVehicle,sandboxReceipt} from '../src/portal/evp.js';
 import {validate,describeSchema} from '../src/portal/schema.js';
 
@@ -38,12 +39,12 @@ test('registration payload, rules and receipt',()=>{
 });
 
 test('vehicle check output: sandbox records are well formed and hold no address, chassis or engine number',()=>{
- assert.deepEqual(Object.keys(vehicleCheck.input),['vehicleRegNo'],'not a {plate} lookup: lookupVehicleByPlate stays unambiguous');
+ assert.deepEqual(vehicleCheck.input,vehicleInput,'the plate lookup convention: exactly {plate}');assert.deepEqual(Object.keys(vehicleCheck.output),[...Object.keys(vehicleOutput),'classGroup'],'the live parser\'s fields plus classGroup');
  for(const k of ['ownerAddress','chassisNo','engineNo','address'])assert.ok(!Object.hasOwn(vehicleCheck.output,k),k);
  for(const plate of ['TST1001','ABC1','WXY1234','Q9','LONGPLATE123']){
-  const r=sandboxVehicle({vehicleRegNo:plate},{seed:'fixture.evp_vehicle_check/'+plate});
-  assert.ok(validate(vehicleCheck.output,r).ok,JSON.stringify(validate(vehicleCheck.output,r)));assert.equal(r.vehicleRegNo,plate);assert.equal(r.classGroup,classGroup(r.bodyType));
-  assert.deepEqual(r,sandboxVehicle({vehicleRegNo:plate},{seed:'fixture.evp_vehicle_check/'+plate}),'same input, same record');
-  const none=sandboxVehicle({vehicleRegNo:plate},{seed:'x',found:false});assert.ok(validate(vehicleCheck.output,none).ok);assert.equal(none.found,false);
+  const r=sandboxVehicle({plate},{seed:'fixture.evp_vehicle_check/'+plate});
+  assert.ok(validate(vehicleCheck.output,r).ok,JSON.stringify(validate(vehicleCheck.output,r)));assert.equal(r.plate,plate);assert.equal(r.classGroup,classGroup(r.bodyType));
+  assert.deepEqual(r,sandboxVehicle({plate},{seed:'fixture.evp_vehicle_check/'+plate}),'same input, same record');
+  const none=sandboxVehicle({plate},{seed:'x',found:false});assert.ok(validate(vehicleCheck.output,none).ok);assert.equal(none.found,false);
  }
 });

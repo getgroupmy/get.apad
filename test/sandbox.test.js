@@ -7,16 +7,16 @@ import {validate} from '../src/portal/schema.js';
 
 test('the sandbox offers the live types, or the fixture types when no adapter is enabled',()=>{
  const sb=sandboxAdapter(null);
- assert.deepEqual(Object.keys(sb.lookups).sort(),['fixture.evp_vehicle_check','fixture.record','fixture.vehicle']);assert.deepEqual(Object.keys(sb.submissions),['fixture.application','fixture.evp_registration']);
+ assert.deepEqual(Object.keys(sb.lookups).sort(),['fixture.evp_vehicle_check','fixture.record']);assert.deepEqual(Object.keys(sb.submissions),['fixture.application','fixture.evp_registration']);
  const live={lookups:{'x.one':{description:'d',input:{id:{type:'string'}},output:{id:{type:'string'},n:{type:'integer',min:1,max:3}},run(){throw Error('never called');}}},submissions:{}};
  const s2=sandboxAdapter(live);assert.deepEqual(Object.keys(s2.lookups),['x.one']);assert.equal(s2.lookups['x.one'].run,undefined,'nothing that drives a portal is kept');
 });
 
 test('results match the output type, echo input fields and are stable',()=>{
- const {lookups,submissions}=sandboxAdapter(null),v=lookups['fixture.vehicle'];
- const a=sample(v.output,{input:{plate:'ABC123'},seed:'s1'}),b=sample(v.output,{input:{plate:'ABC123'},seed:'s1'});
- assert.deepEqual(a,b);assert.ok(validate(v.output,a).ok);assert.equal(a.plate,'ABC123');assert.equal(a.found,true);
- const nf=sample(v.output,{input:{plate:'SBX404'},seed:'s2',found:false});assert.deepEqual(nf,{found:false,plate:'SBX404',status:null,validUntil:null,vehicleType:null});
+ const {lookups,submissions}=sandboxAdapter(null),v=lookups['fixture.record'];
+ const a=sample(v.output,{input:{reference:'ABC-123'},seed:'s1'}),b=sample(v.output,{input:{reference:'ABC-123'},seed:'s1'});
+ assert.deepEqual(a,b);assert.ok(validate(v.output,a).ok);assert.equal(a.reference,'ABC-123');assert.equal(a.found,true);
+ const nf=sample(v.output,{input:{reference:'SBX-404'},seed:'s2',found:false});assert.deepEqual(nf,{found:false,reference:'SBX-404',status:null,validUntil:null});
  const r=submissions['fixture.application'].receiptFor('0a1b2c3d-0000-4000-8000-000000000000');assert.ok(validate(submissions['fixture.application'].receipt,r).ok);
 });
 

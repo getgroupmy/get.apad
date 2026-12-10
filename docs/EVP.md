@@ -11,13 +11,15 @@ Definitions: `src/portal/evp.js`. Fixture pages: `test/fixtures/fake-portal.js` 
 pages and selectors, not iSPKP's).
 
 ## `fixture.evp_vehicle_check` (lookup)
-The JPJ check behind **Verify**. Input `{vehicleRegNo}`: uppercase letters and digits, no spaces. It is
-named after the portal's "Vehicle Reg No." field, not `plate`: it is a step of eVP registration, not a
-general vehicle search, so `lookupVehicleByPlate` keeps finding the one plate lookup.
+The JPJ check behind **Verify**. It is the gateway's plate lookup, so the SDK's `lookupVehicleByPlate`
+finds it. Its input and output are exactly those of the live portal's Verify reply as parsed by
+`src/portal/apad.js`, so a client built against it keeps working once a live adapter exists.
 
-Output: `found`, `vehicleRegNo`, `make` (JPJ code, e.g. `PRO`), `model`, `yearMade`, `engineCc`, `regDate`,
-`bodyType` (`MKR`, `JIP`, …), `usageType` (`AB`, `AD`, …; meanings not documented), `seatingCapacity`,
-`ownerName`, and `classGroup`.
+Input `{plate}`: uppercase letters and digits, no spaces (the SDK normalises what people type).
+
+Output: `found`, `plate`, `make` (JPJ code, e.g. `PRO`), `model`, `yearMade`, `registeredOn`, `status`
+(JPJ code), `engineCc`, `usageType` (`AB`, `AD`, …; meanings not documented), `bodyType` (`MKR`, `JIP`, …),
+`seats`, `colour` (JPJ code), `ownerName`, and one extra field, `classGroup`.
 - `classGroup` is derived, not read: `MKR` → `MOTOKAR`, `JIP` → `JIP_VAN`, any other body type → `null`
   (no guess). With whether the owner is an individual or a company, it gives the vehicle class.
 - **Left out on purpose:** owner address, chassis and engine numbers. JPJ returns them, but the dialog

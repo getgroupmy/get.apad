@@ -32,13 +32,16 @@ export const FIXTURE_VEHICLES={
 // not iSPKP's: only the shape of the data follows the findings in docs/ISPKP-EVP-FINDINGS.md. Address,
 // chassis and engine number are on the page so tests can check the adapter does not read them.
 // TST3003 has a body type with no class mapping; EVPBROKEN renders a year the output type refuses.
+// WXY1234 and JKL88 are the general plate-lookup vehicles other tests use.
 export const FIXTURE_EVP_VEHICLES={
- 'TST1001':{make:'PRO',model:'TEST SEDAN 1.6',yearMade:'2021',engineCc:'1597',regDate:'2021-03-15',bodyType:'MKR',usageType:'AB',seatingCapacity:'5',ownerName:'ALICE TAN',address:'1 JALAN UJIAN ',chassisNo:'TESTCHASSIS0001',engineNo:'TESTENG0001'},
- 'TST2002':{make:'TOY',model:'TEST SUV 2.0',yearMade:'2019',engineCc:'1998',regDate:'2019-11-02',bodyType:'JIP',usageType:'AD',seatingCapacity:'7',ownerName:'SYARIKAT UJIAN SDN. BHD.',address:'2 JALAN CONTOH ',chassisNo:'TESTCHASSIS0002',engineNo:'TESTENG0002'},
- 'TST3003':{make:'HIN',model:'TEST LORRY',yearMade:'2015',engineCc:'7684',regDate:'2015-06-30',bodyType:'LRY',usageType:'AB',seatingCapacity:'3',ownerName:'BOB LIM',address:'3 JALAN SAMPEL ',chassisNo:'TESTCHASSIS0003',engineNo:'TESTENG0003'},
- 'EVPBROKEN':{make:'PRO',model:'TEST',yearMade:'twenty',engineCc:'1000',regDate:'2020-01-01',bodyType:'MKR',usageType:'AB',seatingCapacity:'5',ownerName:'CARL NG',address:'',chassisNo:'',engineNo:''},
+ 'TST1001':{status:'A',colour:'PTH',make:'PRO',model:'TEST SEDAN 1.6',yearMade:'2021',engineCc:'1597',registeredOn:'2021-03-15',bodyType:'MKR',usageType:'AB',seats:'5',ownerName:'ALICE TAN',address:'1 JALAN UJIAN ',chassisNo:'TESTCHASSIS0001',engineNo:'TESTENG0001'},
+ 'TST2002':{status:'A',colour:'HTM',make:'TOY',model:'TEST SUV 2.0',yearMade:'2019',engineCc:'1998',registeredOn:'2019-11-02',bodyType:'JIP',usageType:'AD',seats:'7',ownerName:'SYARIKAT UJIAN SDN. BHD.',address:'2 JALAN CONTOH ',chassisNo:'TESTCHASSIS0002',engineNo:'TESTENG0002'},
+ 'TST3003':{status:'A',colour:'BRU',make:'HIN',model:'TEST LORRY',yearMade:'2015',engineCc:'7684',registeredOn:'2015-06-30',bodyType:'LRY',usageType:'AB',seats:'3',ownerName:'BOB LIM',address:'3 JALAN SAMPEL ',chassisNo:'TESTCHASSIS0003',engineNo:'TESTENG0003'},
+ 'WXY1234':{status:'A',colour:'PTH',make:'HIN',model:'TEST BUS',yearMade:'2019',engineCc:'7961',registeredOn:'2019-02-14',bodyType:'BAS',usageType:'AB',seats:'40',ownerName:'ALICE TAN',address:'4 JALAN UJIAN ',chassisNo:'TESTCHASSIS0004',engineNo:'TESTENG0004'},
+ 'JKL88':{status:'X',colour:'KNG',make:'PRO',model:'TEST TAXI',yearMade:'2015',engineCc:'1597',registeredOn:'2015-07-01',bodyType:'MKR',usageType:'TX',seats:'5',ownerName:'BOB LIM',address:'5 JALAN UJIAN ',chassisNo:'TESTCHASSIS0005',engineNo:'TESTENG0005'},
+ 'EVPBROKEN':{status:'A',colour:'PTH',make:'PRO',model:'TEST',yearMade:'twenty',engineCc:'1000',registeredOn:'2020-01-01',bodyType:'MKR',usageType:'AB',seats:'5',ownerName:'CARL NG',address:'',chassisNo:'',engineNo:''},
 };
-const EVP_FIELDS=[['make','Vehicle make'],['model','Vehicle model'],['yearMade','Year made','year-made'],['engineCc','Engine (cc)','engine-cc'],['regDate','Registration date','reg-date'],['bodyType','Vehicle Body Type','body-type'],['usageType','Usage type','usage-type'],['seatingCapacity','Seating Capacity','seating-capacity'],['ownerName',"Owner's Name",'owner-name']];
+const EVP_FIELDS=[['status','Vehicle status'],['colour','Colour'],['make','Vehicle make'],['model','Vehicle model'],['yearMade','Year made','year-made'],['engineCc','Engine (cc)','engine-cc'],['registeredOn','Registration date','registered-on'],['bodyType','Vehicle Body Type','body-type'],['usageType','Usage type','usage-type'],['seats','Seating Capacity'],['ownerName',"Owner's Name",'owner-name']];
 
 export async function startFakePortal({username='fixture-user',password='fixture-pass'}={}){
  const sessions=new Set(),beacons=[],lookups=[],applications=[],evps=[];let homeHits=0;

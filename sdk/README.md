@@ -5,7 +5,7 @@ runtime with `fetch`. Types are in `index.d.ts`. The API is described in `docs/o
 the gateway also serves at `GET /v1/openapi.json`.
 
 The gateway is not production ready, and nothing here talks to the live APAD portal. The examples use
-the test portal's lookup types (`fixture.record`, `fixture.vehicle`) and submission type
+the test portal's lookup types (`fixture.record`, `fixture.evp_vehicle_check`) and submission type
 (`fixture.application`). The eVP registration types shaped on the iSPKP form are in docs/EVP.md.
 
 ```js
@@ -36,8 +36,8 @@ the gateway's plate lookup, which is the one lookup type whose input is exactly 
 for the result. If the gateway offers more than one such lookup, pass `{type}` to choose. The call
 fails with `no_plate_lookup` when there is none, and with `invalid_plate` when the plate is not 2–12
 letters and digits. The client needs the lookup permission on the account. The result fields depend
-on the lookup: the test portal's are `found`, `plate`, `status`, `validUntil` and `vehicleType`. The
-convention is described in docs/PORTAL.md.
+on the lookup: the test portal's (`fixture.evp_vehicle_check`) are the live portal's Verify fields plus
+`classGroup`, listed in docs/EVP.md. The convention is described in docs/PORTAL.md.
 
 ## Lookups
 

@@ -16,10 +16,10 @@ test('fixture eVP vehicle check and registration',{timeout:90000},async t=>{
  const s=await openSignIn(browser,adapter);const cap=captureSession(s.page,adapter,{pollMs:100,timeoutMs:20000});
  await s.page.fill('#u',portal.username);await s.page.fill('#p',portal.password);await s.page.click('#go');const state=await cap;await s.close();
  const inCtx=async(fn,st=state)=>{const g=await isolatedContext(browser,adapter.origins,{storageState:st});try{return await fn(g.page);}finally{await g.close();}};
- const verify=(vehicleRegNo,st)=>inCtx(p=>check.run(p,{vehicleRegNo}),st);
+ const verify=(plate,st)=>inCtx(p=>check.run(p,{plate}),st);
  const ok=async plate=>{const o=await verify(plate);assert.equal(o.signedIn,true);const v=validate(check.output,o.record);assert.ok(v.ok,plate+' '+JSON.stringify(v));return v.value;};
 
- assert.deepEqual(await ok('TST1001'),{found:true,vehicleRegNo:'TST1001',make:'PRO',model:'TEST SEDAN 1.6',yearMade:2021,engineCc:1597,regDate:'2021-03-15',bodyType:'MKR',usageType:'AB',seatingCapacity:5,ownerName:'ALICE TAN',classGroup:'MOTOKAR'});
+ assert.deepEqual(await ok('TST1001'),{found:true,plate:'TST1001',make:'PRO',model:'TEST SEDAN 1.6',yearMade:2021,registeredOn:'2021-03-15',status:'A',engineCc:1597,usageType:'AB',bodyType:'MKR',seats:5,colour:'PTH',ownerName:'ALICE TAN',classGroup:'MOTOKAR'});
  assert.equal((await ok('TST2002')).classGroup,'JIP_VAN');
  assert.equal((await ok('TST3003')).classGroup,null,'unmapped body type: no guess');
  const none=await ok('NOPE1');assert.equal(none.found,false);assert.equal(none.ownerName,null);
