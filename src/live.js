@@ -16,6 +16,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import {chromium} from 'playwright';
 import {seal,unseal} from './vault.js';
 import {authorisationBlock,inForce} from './portal-authorisation.js';
+import {feedBatches} from './batches.js';
 import {claim,finish,renew,expireLeases,stillAllowed} from './jobs.js';
 import {loadAdapter} from './portal/adapters.js';
 import {allowedUrl} from './portal/origins.js';
@@ -97,6 +98,9 @@ export async function liveLoop({db,adapter,guard,account,worker,poll=1000,log,st
    }
    if(!now){await sleep(Math.min(poll,2000));continue;}
    await expireLeases(db);
+   // This account's bulk lookups: queue their next items (src/batches.js), with the same checks as the
+   // worker. Only while signed in: after a sign-out the remaining items wait rather than the batch stopping.
+   await feedBatches(db,adapter,{sandbox:false,...account}).catch(e=>log.error({err:errorInfo(e)},'batch feed failed'));
    const job=await claim(db,worker,{sandbox:false,...account});
    if(!job){await sleep(poll);continue;}
    const t=Date.now();

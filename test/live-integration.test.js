@@ -84,10 +84,22 @@ test('apps get JPJ vehicle data by plate through the live runner',{skip:!process
  assert.equal((await wait(next,1000)).result.plate,'ABC1234');
  assert.equal(portal.maxActive,1,'one Verify at a time in the kept page');
 
+ // Bulk lookups: the runner queues its own account's items and runs them in the kept page; another
+ // account's batch is left alone. Polled once a second (the API allows each client 2 requests a second).
+ const batch=(acc,plates)=>req(`/v1/accounts/${acc}/batches`,{method:'POST',key:app.key,body:{type:'apad.vehicle',items:plates.map(plate=>({plate}))},status:202});
+ const mine=await batch(accountId,['ABC1234','ZQZ00000','XYZ88']),theirBatch=await batch(otherAccount,['ABC1234']);
+ let done;for(let i=0;i<40;i++){done=await req('/v1/batches/'+mine.id,{key:app.key});if(done.status!=='running')break;await sleep(1000);}
+ assert.equal(done.status,'finished');assert.equal(done.counts.succeeded,3);
+ const items=(await req(`/v1/batches/${mine.id}/items`,{key:app.key})).items;
+ assert.deepEqual(items.map(i=>[i.input.plate,i.result?.found,i.result?.make]),[['ABC1234',true,'PRO'],['ZQZ00000',false,null],['XYZ88',true,'MIN']]);
+ const other=await req('/v1/batches/'+theirBatch.id,{key:app.key});assert.equal(other.status,'running');assert.equal(other.counts.pending,1,'another account\'s batch is not fed');
+
  // Revoking the authorisation stops lookups at once.
  await req(`/admin/portal-authorisations/${authId}/revoke`,{method:'POST',body:{tenantId,reason:'test over'}});
  assert.equal((await ask('ABC1234',{status:403})).error,'not_authorised');
 
  stop=true;await loop;assert.equal(await status(),'needs_reauth','stopping the runner ends the session');
- assert.equal(portal.saves,0);assert.deepEqual(portal.verifies,['ABC1234','ZQZ00000','ODD1','XYZ88','SLOW1','ABC1234']);
+ assert.equal(portal.saves,0);assert.deepEqual(portal.verifies.slice(0,6),['ABC1234','ZQZ00000','ODD1','XYZ88','SLOW1','ABC1234']);
+ // Batch items queued together may run in any order; the other account's item never ran.
+ assert.deepEqual(portal.verifies.slice(6).sort(),['ABC1234','XYZ88','ZQZ00000']);
 });
