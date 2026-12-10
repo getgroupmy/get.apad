@@ -69,10 +69,10 @@ export const APAD_ORIGIN='https://ispkp.apad.gov.my';
 export const CAPTCHA_ORIGINS=['https://www.google.com','https://www.gstatic.com'];
 const LOOPBACK=new Set(['localhost','127.0.0.1']);
 
-// authorisation: APAD's reference for this gateway's use of the portal. Required (CLAUDE.md).
+// needsAuthorisation: every lookup needs a recorded, confirmed APAD authorisation for the organisation
+// (src/portal-authorisation.js), checked when it is requested and again when it runs (CLAUDE.md).
 // vehicleClass: which licence class row to pick in the IBL step to reach eVP Registration.
-export function apadAdapter({authorisation,vehicleClass='PRIVATE',baseUrl=APAD_ORIGIN}={}){
- if(!String(authorisation||'').trim())throw Error('APAD_AUTHORISATION_REF is required for the apad adapter: live portal use needs APAD authorisation');
+export function apadAdapter({vehicleClass='PRIVATE',baseUrl=APAD_ORIGIN}={}){
  if(!/^[A-Z0-9 -]{1,40}$/.test(vehicleClass))throw Error('APAD_VEHICLE_CLASS is not a valid class name');
  const base=new URL(baseUrl),test=base.protocol==='http:'&&LOOPBACK.has(base.hostname);
  if(base.origin!==APAD_ORIGIN&&!test)throw Error('The apad adapter only targets '+APAD_ORIGIN);
@@ -94,7 +94,7 @@ export function apadAdapter({authorisation,vehicleClass='PRIVATE',baseUrl=APAD_O
  }
  const isVerify=r=>r.request().method()===VERIFY_REQUEST.method&&new URL(r.url()).pathname===VERIFY_REQUEST.path&&String(r.request().postData()||'').includes(VERIFY_REQUEST.marker);
  return {
-  name:'apad',live:true,baseUrl:base.origin,origins,loginUrl:base.origin+'/apad/',authorisation:String(authorisation).trim(),isSignedIn,
+  name:'apad',live:true,needsAuthorisation:true,baseUrl:base.origin,origins,loginUrl:base.origin+'/apad/',isSignedIn,
   // No navigation: on this portal a page load is a sign-out.
   checkSession:isSignedIn,
   lookups:{

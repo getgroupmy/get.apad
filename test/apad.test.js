@@ -42,21 +42,20 @@ test('plate input follows the adapter convention',()=>{
  for(const bad of ['abc1234','ABC 1234','A','A'.repeat(13)])assert.equal(validate(vehicleInput,{plate:bad}).ok,false,bad);
 });
 
-test('the apad adapter needs an authorisation reference and only targets the APAD portal',()=>{
- assert.throws(()=>loadAdapter('apad',{authorisation:''}),/APAD_AUTHORISATION_REF is required/);
- assert.throws(()=>loadAdapter('apad',{authorisation:'REF-1',apadBaseUrl:'https://example.org'}),/only targets/);
- assert.throws(()=>loadAdapter('apad',{authorisation:'REF-1',vehicleClass:'x"]'}),/APAD_VEHICLE_CLASS/);
- const d=describe(loadAdapter('apad',{authorisation:'REF-1'}));
- assert.equal(d.live,true);assert.equal(d.baseUrl,'https://ispkp.apad.gov.my');assert.deepEqual(d.lookups,['apad.vehicle']);assert.deepEqual(d.submissions,[]);
+test('the apad adapter needs recorded authorisation for its lookups and only targets the APAD portal',()=>{
+ assert.throws(()=>loadAdapter('apad',{apadBaseUrl:'https://example.org'}),/only targets/);
+ assert.throws(()=>loadAdapter('apad',{vehicleClass:'x"]'}),/APAD_VEHICLE_CLASS/);
+ const d=describe(loadAdapter('apad'));
+ assert.equal(d.live,true);assert.equal(d.needsAuthorisation,true,'lookups need a recorded authorisation (src/portal-authorisation.js)');assert.equal(d.baseUrl,'https://ispkp.apad.gov.my');assert.deepEqual(d.lookups,['apad.vehicle']);assert.deepEqual(d.submissions,[]);
  assert.deepEqual(d.origins,['https://ispkp.apad.gov.my','https://www.google.com','https://www.gstatic.com']);
  const env={DATABASE_URL:'postgres://localhost/x',VAULT_KEY:Buffer.alloc(32,1).toString('base64'),PORTAL_ADAPTER:'apad'};
- assert.ok(checkConfig(env,{role:'worker'}).errors.some(e=>e.includes('APAD_AUTHORISATION_REF')));
- assert.ok(!checkConfig({...env,APAD_AUTHORISATION_REF:'REF-1'},{role:'worker'}).errors.some(e=>e.includes('APAD_AUTHORISATION_REF')));
+ assert.ok(!checkConfig(env,{role:'worker'}).errors.some(e=>e.includes('APAD')),'the env var no longer stands for authorisation');
+ assert.ok(checkConfig({...env,APAD_AUTHORISATION_REF:'REF-1'},{role:'worker'}).warnings.some(e=>e.includes('no longer used')));
 });
 
 test('apad.vehicle runs inside one kept page, never saves, and a page load ends the session',{timeout:60000},async t=>{
  const portal=await startFakeIspkp();t.after(()=>portal.close());
- const adapter=loadAdapter('apad',{authorisation:'TEST-REF',apadBaseUrl:portal.url}),lookup=adapter.lookups['apad.vehicle'];
+ const adapter=loadAdapter('apad',{apadBaseUrl:portal.url}),lookup=adapter.lookups['apad.vehicle'];
  const browser=await chromium.launch();t.after(()=>browser.close());
  const guard=await isolatedContext(browser,adapter.origins);t.after(()=>guard.close());
  const page=guard.page;await page.goto(adapter.loginUrl);

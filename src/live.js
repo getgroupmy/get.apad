@@ -15,6 +15,7 @@ import {randomBytes} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {chromium} from 'playwright';
 import {seal,unseal} from './vault.js';
+import {authorisationBlock,inForce} from './portal-authorisation.js';
 import {claim,finish,renew,expireLeases,stillAllowed} from './jobs.js';
 import {loadAdapter} from './portal/adapters.js';
 import {allowedUrl} from './portal/origins.js';
@@ -48,6 +49,8 @@ export async function runLiveJob({db,adapter,worker,guard,jobTimeoutMs=JOB_TIMEO
   if(job.kind==='lookup'){
    lookup=adapter.lookups?.[job.lookup];
    if(!lookup)return fail('unknown_lookup');
+   // Checked again for every job: a revoked or ended authorisation stops queued lookups.
+   {const blocked=await authorisationBlock(db,adapter,{tenantId:job.tenant_id,lookup:job.lookup});if(blocked)return fail(blocked);}
    if(!job.input_ciphertext)return fail('input_expired');
    const v=validate(lookup.input,JSON.parse(unseal(job.input_ciphertext,jobContext(job.tenant_id,job.id))));
    if(!v.ok)return fail('invalid_input');
@@ -126,7 +129,10 @@ async function main(){
  guard.page.on('close',()=>{stopping=true;});
  try{
   await guard.page.goto(adapter.loginUrl);
-  log.info({worker,adapter:adapter.name,authorisation:adapter.authorisation,...account},'Sign in to the portal in the browser window, completing the CAPTCHA yourself. Keep the window open.');
+  // Which recorded authorisations are in force for this organisation now (each job is checked again).
+  const refs=[];for(const lookup of Object.keys(adapter.lookups)){const a=await inForce(db,{tenantId:account.tenantId,adapter:adapter.name,lookup});if(a)refs.push(`${lookup}: ${a.reference} until ${a.valid_until}`);}
+  if(!refs.length)log.warn(account,'No recorded APAD authorisation is in force for this organisation: lookups will be refused until one is recorded and confirmed in the console.');
+  log.info({worker,adapter:adapter.name,authorisations:refs,...account},'Sign in to the portal in the browser window, completing the CAPTCHA yourself. Keep the window open.');
   await liveLoop({db,adapter,guard,account,worker,poll,log,stopped:()=>stopping});
  }finally{
   await guard.close();await browser.close();

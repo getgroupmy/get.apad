@@ -1,5 +1,6 @@
 // Bulk lookups (db/009.sql). A batch is created by an API client; the worker's feeder turns its items into
 // ordinary lookup jobs a few at a time and ends the batch when every item has ended.
+import {authorisationBlock} from './portal-authorisation.js';
 import {randomUUID} from 'node:crypto';
 import {seal,unseal} from './vault.js';
 import {enqueue,MAX_QUEUED_PER_ACCOUNT} from './jobs.js';
@@ -43,7 +44,7 @@ async function blocked(c,b,adapter){
  if(!permits(g,'lookup'))return 'forbidden';
  const s=(await c.query('SELECT status FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2',[b.tenant_id,b.account_id])).rows[0];
  if(!s)return 'no_session';if(s.status==='needs_reauth')return 'needs_reauth';
- return null;
+ return authorisationBlock(c,adapter,{tenantId:b.tenant_id,lookup:b.lookup});
 }
 
 // No more items will be queued; those already queued still run, and the batch ends as stopped.

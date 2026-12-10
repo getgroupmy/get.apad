@@ -238,7 +238,7 @@
       }
      },
      "403": {
-      "description": "`forbidden`: no lookup permission on this account. `ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
+      "description": "`forbidden`: no lookup permission on this account. `ip_not_allowed`: the key was used from an address outside the client's IP allowlist. `not_authorised`: the portal adapter needs a recorded APAD authorisation for this organisation and lookup type, and none is in force (docs/LIVE.md).",
       "content": {
        "application/json": {
         "schema": {
@@ -1098,7 +1098,7 @@
       }
      },
      "403": {
-      "description": "`forbidden`: no lookup permission on this account. `ip_not_allowed`: the key was used from an address outside the client's IP allowlist.",
+      "description": "`forbidden`: no lookup permission on this account. `ip_not_allowed`: the key was used from an address outside the client's IP allowlist. `not_authorised`: the portal adapter needs a recorded APAD authorisation for this organisation and lookup type, and none is in force (docs/LIVE.md).",
       "content": {
        "application/json": {
         "schema": {

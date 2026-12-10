@@ -14,6 +14,7 @@ import {post,sign,newSecret} from './webhooks.js';
 import {seal,unseal} from './vault.js';
 import {alertChannelContext} from './sealed.js';
 import {ALL,timezone} from './usage.js';
+import {EXPIRING_SQL,UNCONFIRMED_SQL} from './portal-authorisation.js';
 
 export const SEVERITIES=['info','warning','critical'];
 export const FORMATS=['json','chat'];
@@ -23,7 +24,7 @@ export const atLeast=(severity,min)=>RANK[severity]>=RANK[min];
 export const EVENT_KINDS=['batch_stopped'];
 // Where an alert's subject points in the console.
 export const KINDS={session_needs_reauth:'accounts',lookup_failures:'accounts',batch_stopped:'activity',submission_uncertain:'submissions',
- approvals_waiting:'submissions',queue_stalled:'activity',worker_down:'overview',webhook_failing:'clients',key_ip_refused:'clients',old_key_in_use:'clients',grant_expiring:'assignments',account_paused:'accounts',quota_near:'usage',quota_reached:'usage'};
+ approvals_waiting:'submissions',queue_stalled:'activity',worker_down:'overview',webhook_failing:'clients',key_ip_refused:'clients',old_key_in_use:'clients',grant_expiring:'assignments',account_paused:'accounts',quota_near:'usage',quota_reached:'usage',authorisation_expiring:'accounts',authorisation_unconfirmed:'accounts'};
 const MAX_ATTEMPTS=8;
 
 const pos=(v,d)=>{const n=Number(v);return Number.isFinite(n)&&n>0?n:d;};
@@ -32,7 +33,7 @@ export const thresholds=(env=process.env)=>({
  lookupFailureMin:pos(env.ALERT_LOOKUP_FAILURE_MIN,5),lookupFailureRate:Math.min(1,pos(env.ALERT_LOOKUP_FAILURE_RATE,0.5)),
  uncertainMinutes:pos(env.ALERT_UNCERTAIN_MINUTES,15),approvalHours:pos(env.ALERT_APPROVAL_HOURS,4),queueMinutes:pos(env.ALERT_QUEUE_MINUTES,10),
  workerSeconds:pos(env.ALERT_WORKER_SECONDS,120),webhookFailures:pos(env.ALERT_WEBHOOK_FAILURES,3),quotaPercent:Math.min(99,pos(env.ALERT_QUOTA_PERCENT,90)),
- grantDays:pos(env.ALERT_GRANT_EXPIRY_DAYS,7),batchHours:24,retentionDays:pos(env.ALERT_RETENTION_DAYS,90)});
+ grantDays:pos(env.ALERT_GRANT_EXPIRY_DAYS,7),authorisationDays:pos(env.ALERT_AUTHORISATION_DAYS,30),batchHours:24,retentionDays:pos(env.ALERT_RETENTION_DAYS,90)});
 
 // Each check returns [{tenant_id, key, kind, severity, subject}] for the problems that exist now.
 async function conditions(c,{portalEnabled,t}){
@@ -90,6 +91,10 @@ async function conditions(c,{portalEnabled,t}){
    AND u.period=(date_trunc('month', now() AT TIME ZONE $2))::date
   WHERE q.monthly_limit>0 AND COALESCE(u.count,0)*100>=q.monthly_limit*$1`,[t.quotaPercent,timezone()]),
   'quota_near','warning',r=>`${r.kind}:${r.app_id}:${r.account_id}`,r=>({kind:r.kind,appId:r.app_id,accountId:r.account_id,used:r.used,limit:r.lim}));
+ // Recorded APAD authorisation (db/023.sql): one in force that ends soon with nothing confirmed to follow
+ // it, and one recorded but still waiting for its second person.
+ add(await q(EXPIRING_SQL,[t.authorisationDays]),'authorisation_expiring','warning',r=>r.id,r=>({authorisationId:r.id,reference:r.reference,until:r.valid_until}));
+ add(await q(UNCONFIRMED_SQL),'authorisation_unconfirmed','info',r=>r.id,r=>({authorisationId:r.id,reference:r.reference,recordedBy:r.recorded_by,since:r.recorded_at}));
  for(const a of out)if(a.kind==='quota_near'&&a.subject.used>=a.subject.limit){a.kind='quota_reached';a.severity='critical';a.key='quota_reached'+a.key.slice('quota_near'.length);}
  return out;
 }
@@ -155,7 +160,7 @@ async function names(c,tenantId,alerts){
 
 const agoAt=(since,now)=>{const m=Math.max(0,Math.round((now-new Date(since).getTime())/60000));return m<60?`${m} min`:m<2880?`${Math.round(m/60)} h`:`${Math.round(m/1440)} days`;};
 const REASONS={quota_exceeded:'the monthly quota was reached',forbidden:'the client lost access to the account',account_not_active:'the account is no longer active',
- needs_reauth:'the portal session needs a new sign-in',no_session:'there is no portal session',unknown_lookup:'the lookup type is not available'};
+ needs_reauth:'the portal session needs a new sign-in',not_authorised:'no recorded APAD authorisation covers it',no_session:'there is no portal session',unknown_lookup:'the lookup type is not available'};
 
 /** The alert's text, from current names. */
 export function describe(a,n={accounts:{},apps:{}},at=a.resolved_at?new Date(a.resolved_at).getTime():Date.now()){
@@ -179,6 +184,8 @@ export function describe(a,n={accounts:{},apps:{}},at=a.resolved_at?new Date(a.r
   case 'quota_near':case 'quota_reached':{
    const scope=s.appId===ALL?(s.accountId===ALL?'the organisation':acct):(s.accountId===ALL?app:`${app} on ${acct}`);
    return `${s.used} of ${s.limit} ${s.kind} quota used this month for ${scope}${a.kind==='quota_reached'?': new requests are refused':''}.`;}
+  case 'authorisation_expiring':return `APAD authorisation ${s.reference} ends on ${s.until} (Malaysia time) and no confirmed authorisation follows it. After that day, APAD lookups for this organisation are refused.`;
+  case 'authorisation_unconfirmed':return `APAD authorisation ${s.reference}, recorded by ${s.recordedBy} ${ago(s.since)} ago, needs a second person to confirm it before lookups can use it.`;
   default:return a.kind;
  }
 }
