@@ -18,6 +18,7 @@
 //     Anything else, including any error or timeout, is treated as an uncertain outcome.
 //     reconcile is read-only and returns {signedIn:false} or {signedIn:true,found,receipt}.
 import {parseOrigins} from './origins.js';
+import {vehicleCheck,registration,classGroup,sandboxVehicle,sandboxReceipt as evpSandboxReceipt} from './evp.js';
 
 // The fixture's selectors and lookup types belong to test/fixtures/fake-portal.js, not to APAD.
 function fixtureAdapter(baseUrl){
@@ -71,6 +72,25 @@ function fixtureAdapter(baseUrl){
      return {signedIn:true,record:{found:true,plate:await v('plate'),status:await v('status'),validUntil:(await v('valid-until'))||null,vehicleType:(await v('vehicle-type'))||null}};
     },
    },
+   // eVP vehicle check (src/portal/evp.js): the fixture's Verify form. Reads only the fields it declares;
+   // the address, chassis and engine number on the page are never read.
+   'fixture.evp_vehicle_check':{...vehicleCheck,sandboxRecord:sandboxVehicle,
+    async run(page,{vehicleRegNo}){
+     await page.goto(base.origin+'/evp',{waitUntil:'domcontentloaded'});
+     if(!(await isSignedIn(page)))return {signedIn:false};
+     await page.fill('#evp-regno',vehicleRegNo);
+     await Promise.all([page.waitForURL('**/evp/check**',{waitUntil:'domcontentloaded'}),page.click('#evp-verify')]);
+     if(!(await isSignedIn(page)))return {signedIn:false};
+     const empty={found:false,vehicleRegNo,make:null,model:null,yearMade:null,engineCc:null,regDate:null,bodyType:null,usageType:null,seatingCapacity:null,ownerName:null,classGroup:null};
+     if(await page.locator('[data-fixture="not-found"]').count())return {signedIn:true,record:empty};
+     const f=async k=>((await page.locator(`[data-fixture="evp-vehicle"] [data-field="${k}"]`).textContent())??'').trim()||null;
+     // A number the page shows as anything but digits stays text, so the record fails its type and is not returned.
+     const int=s=>s!==null&&/^\d+$/.test(s)?Number(s):s;
+     const bodyType=await f('body-type');
+     return {signedIn:true,record:{found:true,vehicleRegNo:await f('regno'),make:await f('make'),model:await f('model'),yearMade:int(await f('year-made')),engineCc:int(await f('engine-cc')),
+      regDate:await f('reg-date'),bodyType,usageType:await f('usage-type'),seatingCapacity:int(await f('seating-capacity')),ownerName:await f('owner-name'),classGroup:classGroup(bodyType)}};
+    },
+   },
   },
   submissions:{
    'fixture.application':{
@@ -103,6 +123,32 @@ function fixtureAdapter(baseUrl){
      if(await page.locator('[data-fixture="not-found"]').count())return {signedIn:true,found:false};
      const receipt=page.locator('[data-fixture="receipt"]');
      if(await receipt.count())return {signedIn:true,found:true,receipt:{receiptNumber:(await receipt.textContent()).trim()}};
+     throw Error('unrecognised_response');
+    },
+   },
+   // eVP registration (src/portal/evp.js), owner is the driver: the fixture's Add eVP form.
+   'fixture.evp_registration':{...registration,sandboxReceipt:evpSandboxReceipt,
+    async submit(page,p,{reference}){
+     await page.goto(base.origin+'/evp/new',{waitUntil:'domcontentloaded'});
+     if(!(await isSignedIn(page)))return {signedIn:false};
+     await page.fill('#evp-regno',p.vehicleRegNo);await page.selectOption('#evp-class',p.vehicleClass);await page.fill('#evp-state',p.operationalState);
+     await page.fill('#evp-owner',p.ownerName);await page.fill('#evp-phone',p.ownerPhone);await page.fill('#evp-date',p.applicationDate);
+     await page.selectOption('#evp-idtype',p.ownerIdType);await page.fill('#evp-idno',p.ownerIdNumber);await page.setChecked('#evp-owner-driver',p.ownerIsDriver===true);
+     await page.fill('#evp-yourref',reference);
+     await Promise.all([page.waitForURL('**/evp/applications',{waitUntil:'domcontentloaded',timeout:0}),page.click('#evp-save')]);
+     const rejected=page.locator('[data-fixture="rejected"]');
+     if(await rejected.count())return {signedIn:true,outcome:'rejected',reason:await rejected.getAttribute('data-reason')};
+     const receipt=page.locator('[data-fixture="receipt"]');
+     if(await receipt.count())return {signedIn:true,outcome:'accepted',receipt:{evpReference:(await receipt.textContent()).trim()}};
+     throw Error('unrecognised_response');
+    },
+    async reconcile(page,{reference}){
+     const url=new URL('/evp/applications',base);url.searchParams.set('yourref',reference);
+     await page.goto(url.href,{waitUntil:'domcontentloaded'});
+     if(!(await isSignedIn(page)))return {signedIn:false};
+     if(await page.locator('[data-fixture="not-found"]').count())return {signedIn:true,found:false};
+     const receipt=page.locator('[data-fixture="receipt"]');
+     if(await receipt.count())return {signedIn:true,found:true,receipt:{evpReference:(await receipt.textContent()).trim()}};
      throw Error('unrecognised_response');
     },
    },

@@ -418,6 +418,8 @@ api.post('/v1/accounts/:id/submissions',async(r,p)=>{const {id}=r.params;if(!uui
  if(!def)return p.code(400).send({error:'unknown_submission_type'});
  if(typeof idempotencyKey!=='string'||!IDEMPOTENCY.test(idempotencyKey))return p.code(400).send({error:'invalid_idempotency_key'});
  const v=validate(def.payload,payload);if(!v.ok)return p.code(400).send({error:'invalid_payload',fields:v.fields});
+ // Rules across fields, where a type declares them (src/portal/evp.js).
+ {const bad=def.check?.(v.value)||[];if(bad.length)return p.code(400).send({error:'invalid_payload',fields:bad});}
  const hash=payloadHash(v.value);
  const out=await transaction(async c=>{
   // Idempotency: the same key with the same payload returns the existing draft; with a different payload it is refused.

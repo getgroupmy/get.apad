@@ -39,7 +39,7 @@ test('draft, approval, submission, uncertain outcomes and reconciliation against
  const signIn=async()=>{const s=await openSignIn(browser,adapter);const cap=captureSession(s.page,adapter,{pollMs:100,timeoutMs:20000});await s.page.fill('#u',portal.username);await s.page.fill('#p',portal.password);await s.page.click('#go');const st=await cap;await s.close();await req(`/admin/accounts/${account}/session`,{method:'PUT',body:{tenantId,storageState:st}});};
  await signIn();
 
- const types=await req('/v1/submission-types',{key:full.key});assert.deepEqual(types.map(x=>x.type),['fixture.application']);
+ const types=await req('/v1/submission-types',{key:full.key});assert.deepEqual(types.map(x=>x.type),['fixture.application','fixture.evp_registration']);
  const payload={applicant:'Alice Tan',vehicles:3,startDate:'2027-01-01'};
  const draft=(body,{key=client.key,status=201}={})=>req(`/v1/accounts/${account}/submissions`,{method:'POST',key,status,body:{type:'fixture.application',idempotencyKey:'key-'+randomBytes(6).toString('hex'),payload,...body}});
  // Validation and permissions, before anything is stored.

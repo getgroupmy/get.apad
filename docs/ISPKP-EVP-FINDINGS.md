@@ -9,6 +9,8 @@ This is reference material for adapter design. It does not authorise replaying a
 endpoint: CLAUDE.md still applies (APAD authorisation first, no live portal operations, discovered
 selectors only).
 
+The test-portal types built from these findings are described in [EVP.md](EVP.md).
+
 ## Where it is
 
 IBL → eVP Registration → *Add Information* opens the **Add eVP** dialog.

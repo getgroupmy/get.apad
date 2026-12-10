@@ -7,7 +7,7 @@ import {validate} from '../src/portal/schema.js';
 
 test('the sandbox offers the live types, or the fixture types when no adapter is enabled',()=>{
  const sb=sandboxAdapter(null);
- assert.deepEqual(Object.keys(sb.lookups).sort(),['fixture.record','fixture.vehicle']);assert.deepEqual(Object.keys(sb.submissions),['fixture.application']);
+ assert.deepEqual(Object.keys(sb.lookups).sort(),['fixture.evp_vehicle_check','fixture.record','fixture.vehicle']);assert.deepEqual(Object.keys(sb.submissions),['fixture.application','fixture.evp_registration']);
  const live={lookups:{'x.one':{description:'d',input:{id:{type:'string'}},output:{id:{type:'string'},n:{type:'integer',min:1,max:3}},run(){throw Error('never called');}}},submissions:{}};
  const s2=sandboxAdapter(live);assert.deepEqual(Object.keys(s2.lookups),['x.one']);assert.equal(s2.lookups['x.one'].run,undefined,'nothing that drives a portal is kept');
 });

@@ -52,7 +52,7 @@ test('SDK lookups, plate lookups, submissions and verified webhooks against Post
  const apad=new GetApadClient({baseUrl:base,apiKey:app.key});
  assert.ok(!JSON.stringify(apad).includes(app.key),'key not serialised');
  assert.deepEqual((await apad.listAccounts()).map(a=>a.id),[account]);
- assert.deepEqual((await apad.listLookups()).map(l=>l.type),['fixture.record','fixture.vehicle']);
+ assert.deepEqual((await apad.listLookups()).map(l=>l.type),['fixture.record','fixture.vehicle','fixture.evp_vehicle_check']);
 
  const rec=await apad.lookupAndWait(account,'fixture.record',{reference:'ABC-123'},{intervalMs:200});
  assert.equal(rec.status,'succeeded');assert.deepEqual(rec.result,{found:true,reference:'ABC-123',status:'active',validUntil:'2027-01-31'});

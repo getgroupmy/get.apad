@@ -50,9 +50,9 @@ test('sandbox organisations: simulated portal, special values, and separation fr
 
  // The same types as the live gateway would offer (the fixture's, with no adapter enabled), marked as sandbox.
  const types=await call('/v1/lookups',{key:rotated});assert.equal(types.headers.get('x-getapad-sandbox'),'true');
- assert.deepEqual(types.data.map(x=>x.type).sort(),['fixture.record','fixture.vehicle']);
+ assert.deepEqual(types.data.map(x=>x.type).sort(),['fixture.evp_vehicle_check','fixture.record','fixture.vehicle']);
  assert.equal((await call('/v1/lookups',{key:LX.key})).headers.get('x-getapad-sandbox'),null);
- assert.deepEqual((await apad.request('GET','/v1/submission-types')).map(x=>x.type),['fixture.application']);
+ assert.deepEqual((await apad.request('GET','/v1/submission-types')).map(x=>x.type),['fixture.application','fixture.evp_registration']);
  // The live client is not served by the sandbox: no adapter, no lookups.
  assert.equal((await call(`/v1/accounts/${LA}/lookup`,{method:'POST',key:LX.key,body:{type:'fixture.vehicle',input:{plate:'WXY1234'}}})).data.error,'portal_adapter_not_enabled');
  assert.equal((await call(`/v1/sandbox/accounts/${LA}/sign-in`,{method:'POST',key:LX.key,body:{}})).status,404,'sandbox routes do not exist for live keys');

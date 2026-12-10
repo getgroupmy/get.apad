@@ -6,7 +6,7 @@ the gateway also serves at `GET /v1/openapi.json`.
 
 The gateway is not production ready, and nothing here talks to the live APAD portal. The examples use
 the test portal's lookup types (`fixture.record`, `fixture.vehicle`) and submission type
-(`fixture.application`).
+(`fixture.application`). The eVP registration types shaped on the iSPKP form are in docs/EVP.md.
 
 ```js
 import {GetApadClient} from './sdk/index.js';

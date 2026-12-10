@@ -47,7 +47,7 @@ enum; every field required, `nullable` for "may be empty", unknown fields reject
   so they are never stored (unexpected failures are `portal_error`, plus the error class name).
 - The audit records the client, account and lookup type, never the input.
 
-The lookups today are `fixture.record` and `fixture.vehicle`, which exist for tests. **No APAD lookup
+The lookups today are `fixture.record`, `fixture.vehicle` and `fixture.evp_vehicle_check` (docs/EVP.md), which exist for tests. **No APAD lookup
 types are defined**: their inputs, outputs and selectors will come from the real portal, studied with an
 authorised test account using the discovery kit (docs/DISCOVERY.md).
 
