@@ -26,7 +26,7 @@ test('API request log: what is logged, who can read it, paging, retention',{skip
 
  // A's requests: success, a refused lookup on an account it has no access to, an invalid query, an unknown route.
  const first=await call('/v1/lookups',{key:A.key,from:'203.0.113.5'});assert.equal(first.status,200);
- const denied=await call(`/v1/accounts/${ghost}/lookup`,{method:'POST',key:A.key,body:{type:'fixture.vehicle',input:{plate:'PLATE123'}}});assert.ok(denied.status>=400);
+ const denied=await call(`/v1/accounts/${ghost}/lookup`,{method:'POST',key:A.key,body:{type:'fixture.evp_vehicle_check',input:{plate:'PLATE123'}}});assert.ok(denied.status>=400);
  assert.equal((await call('/v1/batches?status=SECRETQUERY',{key:A.key})).status,400);
  assert.equal((await call('/v1/no-such-route/PLATE456',{key:A.key})).status,404);
  await call('/v1/lookups',{key:B.key});await call('/v1/lookups',{key:C.key});

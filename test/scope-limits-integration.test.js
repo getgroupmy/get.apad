@@ -59,7 +59,7 @@ test('per-client permission limits',{skip:!process.env.TEST_DATABASE_URL,timeout
  assert.deepEqual((await call(`/admin/submissions/${sub.id}/approve`,{method:'POST',key:operator,body:{tenantId:S,payloadHash:sub.payloadHash}})).data,{error:'client_not_permitted'},'nor by a person');
  // The client sees only what is left; lookups still work.
  assert.deepEqual((await apad.listAccounts()).map(a=>[a.id,a.scopes]),[[A1,['lookup','prepare']]]);
- assert.equal((await apad.lookupAndWait(A1,'fixture.vehicle',{plate:'WXY1234'},{intervalMs:100,timeoutMs:20000})).status,'succeeded');
+ assert.equal((await apad.lookupAndWait(A1,'fixture.evp_vehicle_check',{plate:'WXY1234'},{intervalMs:100,timeoutMs:20000})).status,'succeeded');
 
  // Defence in depth: even an assignment that somehow kept a permission beyond the limit grants nothing.
  await db.query("ALTER TABLE grants DISABLE TRIGGER grants_within_client_limit");

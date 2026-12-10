@@ -46,7 +46,7 @@ test('bulk lookups: fed a few at a time, rechecked per item, counted, cancellabl
   for(const acc of [A,B])await req(`/admin/accounts/${acc}/session`,{method:'PUT',body:{tenantId,storageState:st}});}
  const sdk=new GetApadClient({baseUrl:base,apiKey:X.key});
  const plates=n=>Array.from({length:n},(_,i)=>({plate:i===0?'WXY1234':i===1?'JKL88':'ZZ'+String(i).padStart(3,'0')}));
- const batch=(acc,body,o={})=>call(`/v1/accounts/${acc}/batches`,{method:'POST',key:X.key,body:{type:'fixture.vehicle',...body},...o});
+ const batch=(acc,body,o={})=>call(`/v1/accounts/${acc}/batches`,{method:'POST',key:X.key,body:{type:'fixture.evp_vehicle_check',...body},...o});
 
  // Refused before anything is stored.
  assert.equal((await batch(A,{type:'nope',items:plates(1)})).data.error,'unknown_lookup');
@@ -65,7 +65,7 @@ test('bulk lookups: fed a few at a time, rechecked per item, counted, cancellabl
  const over=await batch(B,{items:plates(4)});assert.equal(over.status,429);assert.equal(over.data.error,'quota_exceeded');assert.equal(over.data.scope,'grant');
  const Q=(await batch(B,{items:plates(3)})).data;assert.equal(Q.status,'running');assert.equal(Q.total,3);assert.equal(Q.counts.pending,3);
  // A single lookup takes one of the three, so the batch can queue two and stops on the third.
- assert.equal((await call(`/v1/accounts/${B}/lookup`,{method:'POST',key:X.key,body:{type:'fixture.vehicle',input:{plate:'WXY1234'}}})).status,202);
+ assert.equal((await call(`/v1/accounts/${B}/lookup`,{method:'POST',key:X.key,body:{type:'fixture.evp_vehicle_check',input:{plate:'WXY1234'}}})).status,202);
  const S=(await batch(A,{items:plates(4)})).data;
  const sealed=(await db.query('SELECT input_ciphertext FROM batch_items WHERE batch_id=$1',[S.id])).rows;
  assert.ok(sealed.every(r=>r.input_ciphertext&&!r.input_ciphertext.includes('WXY')&&!r.input_ciphertext.includes('ZZ0')),'inputs are sealed');
@@ -94,9 +94,9 @@ test('bulk lookups: fed a few at a time, rechecked per item, counted, cancellabl
 
  // The main batch: 12 plates, with an idempotency key. The account's queue never holds more than three
  // of its items, so a single lookup still gets through while it runs.
- const key='batch-'+sfx,M=await sdk.createBatch(A,'fixture.vehicle',plates(12),{idempotencyKey:key});
- assert.equal((await sdk.createBatch(A,'fixture.vehicle',plates(12),{idempotencyKey:key})).id,M.id,'same key and request: same batch');
- await assert.rejects(sdk.createBatch(A,'fixture.vehicle',plates(11),{idempotencyKey:key}),e=>e.status===409&&e.code==='idempotency_conflict');
+ const key='batch-'+sfx,M=await sdk.createBatch(A,'fixture.evp_vehicle_check',plates(12),{idempotencyKey:key});
+ assert.equal((await sdk.createBatch(A,'fixture.evp_vehicle_check',plates(12),{idempotencyKey:key})).id,M.id,'same key and request: same batch');
+ await assert.rejects(sdk.createBatch(A,'fixture.evp_vehicle_check',plates(11),{idempotencyKey:key}),e=>e.status===409&&e.code==='idempotency_conflict');
  let most=0,single=null;
  for(let i=0;i<600;i++){
   most=Math.max(most,(await db.query("SELECT count(*)::int AS n FROM jobs WHERE tenant_id=$1 AND account_id=$2 AND status='queued' AND batch_id IS NOT NULL",[tenantId,A])).rows[0].n);
@@ -107,13 +107,13 @@ test('bulk lookups: fed a few at a time, rechecked per item, counted, cancellabl
  const m=await sdk.waitForBatch(M.id,{intervalMs:200,timeoutMs:60000});
  assert.equal(m.status,'finished');assert.equal(m.stopReason,null);assert.equal(m.counts.succeeded,12);assert.ok(m.finishedAt);
  const items=await sdk.allBatchItems(M.id);assert.equal(items.length,12);assert.deepEqual(items.map(i=>i.index),[...Array(12).keys()]);
- assert.equal(items[0].input.plate,'WXY1234');assert.equal(items[0].result.found,true);assert.equal(items[0].result.vehicleType,'Bus');
+ assert.equal(items[0].input.plate,'WXY1234');assert.equal(items[0].result.found,true);assert.equal(items[0].result.model,'TEST BUS');
  assert.equal(items[2].result.found,false);assert.ok(items.every(i=>i.jobId&&i.status==='succeeded'&&i.error===null));
  const page=await sdk.getBatchItems(M.id,{offset:10,limit:5});assert.deepEqual(page.items.map(i=>i.index),[10,11]);
  await assert.rejects(sdk.getBatchItems(M.id,{limit:0}),e=>e.status===400);
  assert.ok((await db.query('SELECT bool_and(input_ciphertext IS NULL) AS ok FROM batch_items WHERE batch_id=$1',[M.id])).rows[0].ok,'queued items hand their input to the job');
  const csv=(await sdk.getBatchResultsCsv(M.id)).trimEnd().split('\r\n');
- assert.equal(csv.length,13);assert.match(csv[0],/^index,status,error,input\.plate,/);assert.ok(csv[0].includes('vehicleType'));assert.match(csv[1],/^0,succeeded,,WXY1234,/);
+ assert.equal(csv.length,13);assert.match(csv[0],/^index,status,error,input\.plate,/);assert.ok(csv[0].includes('classGroup'));assert.match(csv[1],/^0,succeeded,,WXY1234,/);
  assert.deepEqual((await sdk.listBatches({status:'finished'})).map(b=>b.id),[M.id]);
  await assert.rejects(sdk.listBatches({status:'nope'}),e=>e.status===400);
  assert.equal((await call(`/v1/batches/${M.id}`,{key:Y.key})).status,404,'another client cannot see it');
@@ -132,7 +132,7 @@ test('bulk lookups: fed a few at a time, rechecked per item, counted, cancellabl
 
  // Audit: creation, cancels and stops, never the plates.
  const audit=(await db.query("SELECT actor,action,target FROM audit WHERE tenant_id=$1 AND action LIKE 'batch.%' ORDER BY id",[tenantId])).rows;
- assert.ok(audit.some(a=>a.action==='batch.create'&&a.actor==='app:'+X.id&&a.target===`${M.id} ${A} fixture.vehicle 12`));
+ assert.ok(audit.some(a=>a.action==='batch.create'&&a.actor==='app:'+X.id&&a.target===`${M.id} ${A} fixture.evp_vehicle_check 12`));
  assert.ok(audit.some(a=>a.action==='batch.cancel'&&a.actor==='app:'+X.id&&a.target===extra[0].id));
  assert.ok(audit.some(a=>a.action==='batch.cancel'&&a.actor==='operator-'+sfx));
  assert.ok(audit.some(a=>a.action==='batch.stop'&&a.actor==='system'&&a.target===`${S.id} forbidden`));

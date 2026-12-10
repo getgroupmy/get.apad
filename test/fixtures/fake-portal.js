@@ -28,8 +28,23 @@ export const FIXTURE_VEHICLES={
  'JKL88':{status:'expired',validUntil:'2025-12-31',vehicleType:'Taxi',owner:'Bob Lim',ownerId:'850505-10-1234',registered:'01/07/2015'},
 };
 
+// Fixture eVP vehicles (invented), for the eVP types (src/portal/evp.js). The pages are the fixture's own,
+// not iSPKP's: only the shape of the data follows the findings in docs/ISPKP-EVP-FINDINGS.md. Address,
+// chassis and engine number are on the page so tests can check the adapter does not read them.
+// TST3003 has a body type with no class mapping; EVPBROKEN renders a year the output type refuses.
+// WXY1234 and JKL88 are the general plate-lookup vehicles other tests use.
+export const FIXTURE_EVP_VEHICLES={
+ 'TST1001':{status:'A',colour:'PTH',make:'PRO',model:'TEST SEDAN 1.6',yearMade:'2021',engineCc:'1597',registeredOn:'2021-03-15',bodyType:'MKR',usageType:'AB',seats:'5',ownerName:'ALICE TAN',address:'1 JALAN UJIAN ',chassisNo:'TESTCHASSIS0001',engineNo:'TESTENG0001'},
+ 'TST2002':{status:'A',colour:'HTM',make:'TOY',model:'TEST SUV 2.0',yearMade:'2019',engineCc:'1998',registeredOn:'2019-11-02',bodyType:'JIP',usageType:'AD',seats:'7',ownerName:'SYARIKAT UJIAN SDN. BHD.',address:'2 JALAN CONTOH ',chassisNo:'TESTCHASSIS0002',engineNo:'TESTENG0002'},
+ 'TST3003':{status:'A',colour:'BRU',make:'HIN',model:'TEST LORRY',yearMade:'2015',engineCc:'7684',registeredOn:'2015-06-30',bodyType:'LRY',usageType:'AB',seats:'3',ownerName:'BOB LIM',address:'3 JALAN SAMPEL ',chassisNo:'TESTCHASSIS0003',engineNo:'TESTENG0003'},
+ 'WXY1234':{status:'A',colour:'PTH',make:'HIN',model:'TEST BUS',yearMade:'2019',engineCc:'7961',registeredOn:'2019-02-14',bodyType:'BAS',usageType:'AB',seats:'40',ownerName:'ALICE TAN',address:'4 JALAN UJIAN ',chassisNo:'TESTCHASSIS0004',engineNo:'TESTENG0004'},
+ 'JKL88':{status:'X',colour:'KNG',make:'PRO',model:'TEST TAXI',yearMade:'2015',engineCc:'1597',registeredOn:'2015-07-01',bodyType:'MKR',usageType:'TX',seats:'5',ownerName:'BOB LIM',address:'5 JALAN UJIAN ',chassisNo:'TESTCHASSIS0005',engineNo:'TESTENG0005'},
+ 'EVPBROKEN':{status:'A',colour:'PTH',make:'PRO',model:'TEST',yearMade:'twenty',engineCc:'1000',registeredOn:'2020-01-01',bodyType:'MKR',usageType:'AB',seats:'5',ownerName:'CARL NG',address:'',chassisNo:'',engineNo:''},
+};
+const EVP_FIELDS=[['status','Vehicle status'],['colour','Colour'],['make','Vehicle make'],['model','Vehicle model'],['yearMade','Year made','year-made'],['engineCc','Engine (cc)','engine-cc'],['registeredOn','Registration date','registered-on'],['bodyType','Vehicle Body Type','body-type'],['usageType','Usage type','usage-type'],['seats','Seating Capacity'],['ownerName',"Owner's Name",'owner-name']];
+
 export async function startFakePortal({username='fixture-user',password='fixture-pass'}={}){
- const sessions=new Set(),beacons=[],lookups=[],applications=[];let homeHits=0;
+ const sessions=new Set(),beacons=[],lookups=[],applications=[],evps=[];let homeHits=0;
  // A second origin the portal pages try to contact; the gateway must block it.
  const other=createServer((req,res)=>{beacons.push(req.url);res.end('ok');});const otherPort=await listen(other);
  const otherUrl=`http://127.0.0.1:${otherPort}`;
@@ -63,6 +78,42 @@ export async function startFakePortal({username='fixture-user',password='fixture
    const ref=url.searchParams.get('yourref')||'',hit=applications.find(a=>a.yourref&&a.yourref===ref);
    return html('<main data-fixture="signed-in">'+(hit?`<p data-fixture="receipt">${esc(hit.receipt)}</p>`:'<p data-fixture="not-found">No application</p>')+'</main>');
   }
+  // eVP (fixture): a Verify form, its result, the registration form, and a list to find a registration by reference.
+  if(url.pathname==='/evp'){
+   if(!signedIn)return toLogin();
+   return html('<main data-fixture="signed-in"><h1>Add eVP</h1><form action="/evp/check" method="get"><label for="evp-regno">Vehicle Reg No.</label><input id="evp-regno" name="regno" maxlength="12"><button id="evp-verify">Verify</button></form></main>');
+  }
+  if(url.pathname==='/evp/check'){
+   if(!signedIn)return toLogin();
+   const regno=url.searchParams.get('regno')||'',v=FIXTURE_EVP_VEHICLES[regno];lookups.push('evp:'+regno);
+   const body=v?`<p data-fixture="jpj-ok">JPJ check successful</p><dl data-fixture="evp-vehicle"><dt>Vehicle Reg No.</dt><dd data-field="regno">${esc(regno)}</dd>${EVP_FIELDS.map(([k,label,f])=>`<dt>${esc(label)}</dt><dd data-field="${f||k}">${esc(v[k])}</dd>`).join('')}<dt>Address</dt><dd>${esc(v.address)}</dd><dt>Chassis</dt><dd>${esc(v.chassisNo)}</dd><dt>Engine</dt><dd>${esc(v.engineNo)}</dd></dl>`:'<p data-fixture="not-found">JPJ check failed</p>';
+   return html(`<main data-fixture="signed-in">${body}</main>`);
+  }
+  if(url.pathname==='/evp/new'){
+   if(!signedIn)return toLogin();
+   return html('<main data-fixture="signed-in"><form method="post" action="/evp/applications"><input id="evp-regno" name="regno"><select id="evp-class" name="cls"><option>PERSENDIRIAN MOTOKAR INDIVIDU</option><option>PSDN JIP/VAN/ BAS/KVN INDIVIDU</option><option>PSDN MOTOKAR SYARIKAT</option><option>PSDN JIP/VAN/ BAS/KVN SYARIKAT</option></select><input id="evp-state" name="state"><input id="evp-owner" name="owner"><input id="evp-phone" name="phone"><input id="evp-date" name="date" type="date"><select id="evp-idtype" name="idtype"><option>NO KAD PENGENALAN</option><option>NO PERMASTAUTIN TETAP</option><option>TENTERA</option><option>POLIS</option><option>SYARIKAT</option></select><input id="evp-idno" name="idno"><input id="evp-owner-driver" name="ownerdriver" type="checkbox" value="1"><input id="evp-yourref" name="yourref"><button id="evp-save">Save</button></form></main>');
+  }
+  if(req.method==='POST'&&url.pathname==='/evp/applications'){
+   if(!signedIn)return toLogin();
+   let b='';req.on('data',d=>b+=d);req.on('end',()=>{
+    const f=new URLSearchParams(b),regno=f.get('regno')||'',v=FIXTURE_EVP_VEHICLES[regno],cls=f.get('cls')||'';
+    const refuse=reason=>html(`<main data-fixture="signed-in"><p data-fixture="rejected" data-reason="${esc(reason)}">Not saved</p></main>`,422);
+    // The fixture's own refusals, named after the checks the findings list (JPJ check, name check, duplicate, body type).
+    if(!v)return refuse('jpj_check_failed');
+    if((f.get('owner')||'').trim().toUpperCase()!==v.ownerName)return refuse('name_mismatch');
+    if(f.get('ownerdriver')!=='1')return refuse('driver_details_required');
+    if(!({MKR:'MOTOKAR',JIP:'JIP/VAN'}[v.bodyType]&&cls.includes({MKR:'MOTOKAR',JIP:'JIP/VAN'}[v.bodyType])))return refuse('invalid_body_type');
+    if(evps.some(e=>e.regno===regno))return refuse('duplicate_vehicle');
+    const receipt='EVP-TEST-'+String(evps.length+1).padStart(5,'0');
+    evps.push({receipt,regno,cls,state:f.get('state'),owner:f.get('owner'),phone:f.get('phone'),date:f.get('date'),idtype:f.get('idtype'),idno:f.get('idno'),yourref:f.get('yourref')||''});
+    html(`<main data-fixture="signed-in"><p data-fixture="receipt">${esc(receipt)}</p></main>`);
+   });return;
+  }
+  if(url.pathname==='/evp/applications'){
+   if(!signedIn)return toLogin();
+   const ref=url.searchParams.get('yourref')||'',hit=evps.find(e=>e.yourref&&e.yourref===ref);
+   return html('<main data-fixture="signed-in">'+(hit?`<p data-fixture="receipt">${esc(hit.receipt)}</p>`:'<p data-fixture="not-found">No registration</p>')+'</main>');
+  }
   // Signed-in pages for the discovery kit: a navigation bar and a search form.
   const nav='<header><nav><a href="/home">Home</a> <a href="/vehicles/search">Vehicles</a> <a href="/logout">Sign out</a></nav></header>';
   if(url.pathname==='/vehicles/search'){
@@ -87,6 +138,6 @@ export async function startFakePortal({username='fixture-user',password='fixture
   res.writeHead(404);res.end();
  });
  const port=await listen(server);
- return {url:`http://127.0.0.1:${port}`,otherUrl,username,password,beacons,lookups,applications,get homeHits(){return homeHits;},
+ return {url:`http://127.0.0.1:${port}`,otherUrl,username,password,beacons,lookups,applications,evps,get homeHits(){return homeHits;},
   expireAll(){sessions.clear();},close(){server.close();other.close();}};
 }

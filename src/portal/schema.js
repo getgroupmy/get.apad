@@ -45,4 +45,4 @@ export function canonicalJson(v){
  return JSON.stringify(v);
 }
 export const payloadHash=v=>createHash('sha256').update(canonicalJson(v)).digest('hex');
-export const describeSubmissions=adapter=>Object.entries(adapter?.submissions||{}).map(([type,s])=>({type,description:s.description,payload:describeSchema(s.payload),receipt:describeSchema(s.receipt)}));
+export const describeSubmissions=adapter=>Object.entries(adapter?.submissions||{}).map(([type,s])=>({type,description:s.description,payload:describeSchema(s.payload),receipt:describeSchema(s.receipt),...(s.rules?{rules:s.rules}:{})}));

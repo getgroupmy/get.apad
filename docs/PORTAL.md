@@ -47,18 +47,19 @@ enum; every field required, `nullable` for "may be empty", unknown fields reject
   so they are never stored (unexpected failures are `portal_error`, plus the error class name).
 - The audit records the client, account and lookup type, never the input.
 
-The fixture's lookups are `fixture.record` and `fixture.vehicle`, which exist for tests. The apad
-adapter has one, `apad.vehicle` (docs/LIVE.md). Any further APAD lookup's inputs, outputs and selectors
-must come from the real portal, studied with an authorised account (docs/DISCOVERY.md).
+The fixture's lookups are `fixture.record` and `fixture.evp_vehicle_check` (docs/EVP.md), which exist for
+tests. The apad adapter has one, `apad.vehicle` (docs/LIVE.md). Any further APAD lookup's inputs, outputs
+and selectors must come from the real portal, studied with an authorised account (docs/DISCOVERY.md).
 
 ### Vehicle data by plate number
 A lookup that finds a vehicle by its plate takes exactly one input field, `plate`: uppercase letters
 and digits, no spaces or hyphens (`^[A-Z0-9]{2,12}$`). Clients find it by that shape, so the SDK's
 `lookupVehicleByPlate` works with whichever adapter is configured, without knowing the type's name.
 The SDK normalises what people type (`"wxy 1234"` → `WXY1234`); the gateway itself refuses anything
-else rather than guessing. `fixture.vehicle` follows this convention, and its output fields (`found`,
-`plate`, `status`, `validUntil`, `vehicleType`) are test data only. The real lookup's output will be
-whatever the portal actually shows, once that is studied with an authorised account. Like any lookup,
+else rather than guessing. `fixture.evp_vehicle_check` follows this convention. Its output fields
+are those of the live portal's Verify reply (`src/portal/apad.js`), plus `classGroup`, but its data is
+made up and it only runs against the test portal. `apad.vehicle` (docs/LIVE.md) returns the same fields
+from the live portal, without `classGroup`. Like any lookup,
 it needs the lookup permission on the account, and the plate is never written to the audit or the
 logs.
 

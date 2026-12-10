@@ -4,8 +4,8 @@ A submission sends something to the portal on behalf of an APAD account. Because
 cannot be taken back, the gateway sends nothing without an explicit approval by a named person. It
 never sends the same submission twice on its own.
 
-**There is no submission type for the live APAD portal.** The only type, `fixture.application`,
-targets the loopback test portal. Real types (their fields, receipts and selectors) will be defined
+**There is no submission type for the live APAD portal.** The types, `fixture.application` and
+`fixture.evp_registration` (docs/EVP.md), target the loopback test portal. Real types (their fields, receipts and selectors) will be defined
 only after APAD authorisation, studying the portal with an authorised test account. Submissions are
 also switched off unless `SUBMISSIONS_ENABLED=true`. Without it, the console cannot approve and the
 worker refuses submit jobs.

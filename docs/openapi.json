@@ -2559,6 +2559,10 @@
      },
      "receipt": {
       "$ref": "#/components/schemas/Schema"
+     },
+     "rules": {
+      "type": "string",
+      "description": "Rules across payload fields, where the type has any. Breaking one gives 400 invalid_payload with the fields involved."
      }
     }
    },
