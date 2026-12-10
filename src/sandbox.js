@@ -59,8 +59,8 @@ export const submissionCode=payload=>{for(const x of textValues(payload)){const 
 export function sandboxAdapter(live){
  const cat=live?{lookups:live.lookups||{},submissions:live.submissions||{}}:fixtureCatalog();
  return {name:'sandbox',origins:new Set(),
-  lookups:Object.fromEntries(Object.entries(cat.lookups).map(([t,l])=>[t,{description:l.description,input:l.input,output:l.output}])),
-  submissions:Object.fromEntries(Object.entries(cat.submissions).map(([t,s])=>[t,{description:s.description,payload:s.payload,receipt:s.receipt,
+  lookups:Object.fromEntries(Object.entries(cat.lookups).map(([t,l])=>[t,{description:l.description,input:l.input,output:l.output,sandboxRecord:l.sandboxRecord}])),
+  submissions:Object.fromEntries(Object.entries(cat.submissions).map(([t,s])=>[t,{description:s.description,payload:s.payload,receipt:s.receipt,check:s.check,rules:s.rules,
    receiptFor:id=>s.sandboxReceipt?s.sandboxReceipt(id):sample(s.receipt,{seed:'receipt/'+id})}]))};
 }
 
@@ -87,7 +87,9 @@ export async function runSandboxJob({db,adapter,worker},job){
  if(code==='portal_error'||code==='job_timeout')return fail(db,job,worker,code);
  let output=null;
  if(lookup){
-  const out=validate(lookup.output,sample(lookup.output,{input,seed:job.lookup+'/'+JSON.stringify(input),found:code!=='not_found'}));
+  const seed=job.lookup+'/'+JSON.stringify(input),found=code!=='not_found';
+  // A type may provide its own made-up records (src/portal/evp.js); otherwise they are generated from the schema.
+  const out=validate(lookup.output,lookup.sandboxRecord?lookup.sandboxRecord(input,{seed,found}):sample(lookup.output,{input,seed,found}));
   if(!out.ok)return fail(db,job,worker,'invalid_result',{...RESULT,invalidFields:out.fields});
   output=seal(JSON.stringify(out.value),jobContext(job.tenant_id,job.id));
  }

@@ -9,6 +9,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import pg from 'pg';
 import {resetSignInLimits} from './fixtures/limits.js';
 import {GetApadClient} from '../sdk/index.js';
+import {classGroup,notFoundVehicle} from '../src/portal/evp.js';
 
 test('sandbox organisations: simulated portal, special values, and separation from live',{skip:!process.env.TEST_DATABASE_URL,timeout:120000},async t=>{
  const db=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL});t.after(()=>db.end());await resetSignInLimits(db);
@@ -50,21 +51,21 @@ test('sandbox organisations: simulated portal, special values, and separation fr
 
  // The same types as the live gateway would offer (the fixture's, with no adapter enabled), marked as sandbox.
  const types=await call('/v1/lookups',{key:rotated});assert.equal(types.headers.get('x-getapad-sandbox'),'true');
- assert.deepEqual(types.data.map(x=>x.type).sort(),['fixture.record','fixture.vehicle']);
+ assert.deepEqual(types.data.map(x=>x.type).sort(),['fixture.evp_vehicle_check','fixture.record']);
  assert.equal((await call('/v1/lookups',{key:LX.key})).headers.get('x-getapad-sandbox'),null);
- assert.deepEqual((await apad.request('GET','/v1/submission-types')).map(x=>x.type),['fixture.application']);
+ assert.deepEqual((await apad.request('GET','/v1/submission-types')).map(x=>x.type),['fixture.application','fixture.evp_registration']);
  // The live client is not served by the sandbox: no adapter, no lookups.
- assert.equal((await call(`/v1/accounts/${LA}/lookup`,{method:'POST',key:LX.key,body:{type:'fixture.vehicle',input:{plate:'WXY1234'}}})).data.error,'portal_adapter_not_enabled');
+ assert.equal((await call(`/v1/accounts/${LA}/lookup`,{method:'POST',key:LX.key,body:{type:'fixture.evp_vehicle_check',input:{plate:'WXY1234'}}})).data.error,'portal_adapter_not_enabled');
  assert.equal((await call(`/v1/sandbox/accounts/${LA}/sign-in`,{method:'POST',key:LX.key,body:{}})).status,404,'sandbox routes do not exist for live keys');
  assert.equal((await call(`/v1/sandbox/accounts/${LA}/sign-in`,{method:'POST',key:rotated,body:{}})).status,403,'nor reach live accounts');
 
  // Lookups: made-up but stable results of the declared type.
- const one=await apad.lookupAndWait(A.id,'fixture.vehicle',{plate:'WXY1234'},{intervalMs:100,timeoutMs:20000});
+ const one=await apad.lookupAndWait(A.id,'fixture.evp_vehicle_check',{plate:'WXY1234'},{intervalMs:100,timeoutMs:20000});
  assert.equal(one.status,'succeeded');assert.equal(one.result.found,true);assert.equal(one.result.plate,'WXY1234');
- assert.ok(['active','expired','suspended'].includes(one.result.status));assert.match(one.result.validUntil,/^\d{4}-\d{2}-\d{2}$/);
- assert.deepEqual((await apad.lookupAndWait(A.id,'fixture.vehicle',{plate:'WXY1234'},{intervalMs:100})).result,one.result,'the same input gives the same result');
- const nf=await apad.lookupAndWait(A.id,'fixture.vehicle',{plate:'SBX404'},{intervalMs:100});
- assert.deepEqual(nf.result,{found:false,plate:'SBX404',status:null,validUntil:null,vehicleType:null});
+ assert.match(one.result.registeredOn,/^\d{4}-\d{2}-\d{2}$/);assert.equal(one.result.classGroup,classGroup(one.result.bodyType));
+ assert.deepEqual((await apad.lookupAndWait(A.id,'fixture.evp_vehicle_check',{plate:'WXY1234'},{intervalMs:100})).result,one.result,'the same input gives the same result');
+ const nf=await apad.lookupAndWait(A.id,'fixture.evp_vehicle_check',{plate:'SBX404'},{intervalMs:100});
+ assert.deepEqual(nf.result,notFoundVehicle('SBX404'));
  const err=await apad.lookupAndWait(A.id,'fixture.record',{reference:'SBX500'},{intervalMs:100});assert.equal(err.status,'failed');assert.equal(err.error,'portal_error');
  const out=await apad.lookupAndWait(A.id,'fixture.record',{reference:'SBX401'},{intervalMs:100});assert.equal(out.status,'needs_reauth');assert.equal(out.error,'not_signed_in');
  await assert.rejects(apad.lookup(A.id,'fixture.record',{reference:'R-1'}),e=>e.status===409&&e.code==='needs_reauth');

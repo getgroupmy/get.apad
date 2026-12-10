@@ -35,7 +35,7 @@ test('typed lookups through the API and worker against PostgreSQL and a fake por
 
  // Discovery and validation, all before anything reaches the portal.
  await req('/v1/lookups',{key:'nope',status:401});
- const types=await req('/v1/lookups',{key:app.key});assert.deepEqual(types.map(x=>x.type),['fixture.record','fixture.vehicle']);assert.equal(types[0].input.reference.pattern,'^[A-Z0-9-]{1,20}$');
+ const types=await req('/v1/lookups',{key:app.key});assert.deepEqual(types.map(x=>x.type),['fixture.record','fixture.evp_vehicle_check']);assert.equal(types[0].input.reference.pattern,'^[A-Z0-9-]{1,20}$');
  const ask=(reference,{key=app.key,acc=account,status=202,type='fixture.record'}={})=>req(`/v1/accounts/${acc}/lookup`,{method:'POST',key,body:{type,input:{reference}},status});
  await ask('ABC-123',{key:other.key,status:403});
  await ask('ABC-123',{type:'apad.anything',status:400});
