@@ -114,6 +114,49 @@ plus duplicate vehicle, vehicle cancelled, `AgeOver`, `invalidUsageType`, disall
 disallowed body type. Maximum vehicle age comes from `MaxVehicleYearAllowed` in the `allIBLConfig`
 object the page keeps in localStorage.
 
+## Not-found response
+
+A plate JPJ does not know (tested with a made-up one) returns `Response_code` `VEL000001E` with every
+other field null except `Veh_reg_no`. The dialog shows "JPJ validation failed!" under the plate field
+and leaves the field editable. The reply took about 20 seconds; found plates took 5 to 10.
+
+## Selectors (observed)
+
+| Element | Selector |
+| --- | --- |
+| Open dialog | button with text "Add Information" |
+| Dialog | `mat-dialog-container` (title "Add eVP") |
+| Plate | `input[formcontrolname="vehRegNo"]` |
+| Verify | `button.btn_save` with text "Verify" |
+| Not-found message | `div.error-message` |
+| Cancel | `button.btn_previous` with text "Cancel" |
+| Other controls | `formcontrolname`: `type`, `licensetype`, `bodyType`, `seating`, `opState`, `ownerName`, `ownerPhone`, `ownerDate`, `ownerIdentityType`, `ownerIdentityNo` |
+
+These and the response parser are in `src/portal/apad.js` (tests: `test/apad.test.js`).
+
+## Session behaviour (blocks the current worker design)
+
+- Sign-in is user ID + password + Google reCAPTCHA ("I'm not a robot") at `/apad/`. Only a person
+  can do it.
+- **A page reload signs the operator out.** Reloading a signed-in page left `AccessToken` in
+  localStorage but the portal's API calls failed (empty licence data, dashboard counts at 0) and the
+  base address showed the sign-in page. A session therefore does not survive a fresh page load.
+- The eVP Registration step cannot be opened by address on a fresh load: it needs the licence chosen
+  in the IBL step first (dashboard → Intermediation Business Licensing → IBL → eVP Registration).
+  In-app navigation (changing the hash without reloading) does work.
+- The app has an idle timer (`ng2Idle`, `logoutTime`) and a `multi-login-restrict` route, so one
+  account is likely limited to one live session at a time.
+
+Consequence: `src/worker.js` opens a new browser context per job from a stored `storageState`. That
+is a fresh page load, so on this portal it would always land on the sign-in page. A live adapter
+needs a different shape: a person signs in once in a browser window the gateway opened, and the
+gateway keeps that one page alive and runs lookups inside it (in-app navigation only), until the
+portal's idle timer or a second sign-in ends it. That can run headless only after the sign-in; the
+sign-in itself needs a visible window. Until that exists, and APAD has authorised it,
+`PORTAL_ADAPTER` has no `apad` choice.
+
 ## Open questions
+- The click path from the dashboard to eVP Registration on a fresh sign-in (selectors not yet captured).
+- Whether the stored-token failure after reload is by design or a side effect of the multi-login lock.
 - What the Save / Integration Verification step sends and returns for the JPN and JPJ identity checks.
 - Meanings of `Usage_type` codes and `Veh_status` values other than `C`.
