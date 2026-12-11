@@ -79,6 +79,8 @@ account with no runner running waits until one is started for it.
 
 Result fields: `found`, `plate`, `make` (JPJ code, e.g. `PRO`), `model`, `yearMade`, `registeredOn`,
 `status`, `engineCc`, `usageType`, `bodyType` (e.g. `MKR`, `JIP`), `seats`, `colour`, `ownerName`.
+`ownerName` is personal data: it is `null` unless the client holds `personal_data` on the account
+(docs/API.md, Personal data).
 The owner's address and the chassis and engine numbers are deliberately not returned. A plate JPJ does
 not know gives `found:false`. A lookup takes about 3 to 20 seconds.
 

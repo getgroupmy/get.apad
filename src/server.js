@@ -8,10 +8,11 @@ import {registerAdminAuth} from './admin-auth.js';
 import {sharedLimiter} from './rate-limit.js';
 import {readdir} from 'node:fs/promises';
 import {enqueue} from './jobs.js';
-import {loadAdapter,describe} from './portal/adapters.js';
+import {loadAdapter,describe,fixtureCatalog} from './portal/adapters.js';
 import {filterState} from './portal/origins.js';
 import {sessionContext,jobContext,submissionContext,receiptContext} from './portal/session.js';
-import {validate,describeLookups,describeSubmissions,payloadHash} from './portal/schema.js';
+import {validate,describeLookups,describeSubmissions,payloadHash,withholdPersonal} from './portal/schema.js';
+import {apadAdapter} from './portal/apad.js';
 import {allowed} from './admin-auth.js';
 import {verifyAudit} from './audit.js';
 import {PAUSED,parsePause,pauseAccount,resumeAccount,pauseOf,endPauses} from './account-pause.js';
@@ -121,7 +122,9 @@ api.post('/admin/accounts',{preHandler:write},async(r,p)=>{if(uuid(r.body?.tenan
 api.post('/admin/apps',{preHandler:write},async(r,p)=>{const {tenantId,name,maxScopes=scopes}=r.body||{};if(!uuid(tenantId)||typeof name!=='string'||!name.trim())return p.code(400).send({error:'invalid_app'});const limit=scopeLimit(maxScopes);if(!limit)return p.code(400).send({error:'invalid_limit'});
  const id=randomUUID(),key=newAppKey(await isSandbox(tenantId));await transaction(async c=>{await c.query('INSERT INTO apps(tenant_id,id,name,key_hash,max_scopes) VALUES($1,$2,$3,$4,$5)',[tenantId,id,name,hash(key),limit]);await audit(c,tenantId,r.actor.username,'app.create',id+(limit.length<scopes.length?' limit='+limit.join(','):''));});return {id,key,maxScopes:limit};});
 // Per-client permission limit (db/016.sql): at least one of lookup, prepare, submit, in that order, or null.
-const scopeLimit=v=>Array.isArray(v)&&v.length&&v.every(x=>scopes.includes(x))&&new Set(v).size===v.length?scopes.filter(x=>v.includes(x)):null;
+// Only with lookup: personal_data on its own would release nothing and only confuse.
+const personalWithoutLookup=list=>list.includes('personal_data')&&!list.includes('lookup');
+const scopeLimit=v=>Array.isArray(v)&&v.length&&v.every(x=>scopes.includes(x))&&new Set(v).size===v.length&&!personalWithoutLookup(v)?scopes.filter(x=>v.includes(x)):null;
 // Lowering a limit reduces the client's existing assignments at once; an assignment left with nothing ends.
 api.put('/admin/apps/:id/limits',{preHandler:write},async(r,p)=>{const tenantId=ids(r,p);if(!tenantId)return;const limit=scopeLimit(r.body?.maxScopes);if(!limit)return p.code(400).send({error:'invalid_limit'});
  const out=await transaction(async c=>{const app=await appRow(c,tenantId,r.params.id);if(!app||!app.active)return null;
@@ -133,6 +136,7 @@ api.put('/admin/apps/:id/limits',{preHandler:write},async(r,p)=>{const tenantId=
  return out||p.code(404).send({error:'not_found'});});
 // expiresAt (optional): an ISO time when the assignment ends, null for no end; left out keeps the current one.
 api.put('/admin/grants',{preHandler:write},async(r,p)=>{const {tenantId,accountId,appId,permissions,active=true}=r.body||{};if(![tenantId,accountId,appId].every(uuid)||!Array.isArray(permissions)||!permissions.every(x=>scopes.includes(x))||typeof active!=='boolean')return p.code(400).send({error:'invalid_grant'});
+ if(personalWithoutLookup(permissions))return p.code(400).send({error:'personal_data_needs_lookup'});
  const exp=parseExpiry(r.body.expiresAt);if(!exp.ok)return p.code(400).send({error:'invalid_expiry',maxDays:MAX_GRANT_DAYS});if(active){const live=await db.query('SELECT (SELECT active AND consent_at IS NOT NULL FROM accounts WHERE tenant_id=$1 AND id=$2) AS account,(SELECT active FROM apps WHERE tenant_id=$1 AND id=$3) AS app',[tenantId,accountId,appId]);if(!live.rows[0].account||!live.rows[0].app)return p.code(409).send({error:'not_active'});}
  const limit=(await db.query('SELECT max_scopes FROM apps WHERE tenant_id=$1 AND id=$2',[tenantId,appId])).rows[0]?.max_scopes;if(limit&&!permissions.every(x=>limit.includes(x)))return p.code(409).send({error:'exceeds_client_limit',appId,allowed:limit});
 const until=await transaction(async c=>{const until=await writeGrant(c,{tenantId,accountId,appId,permissions,active,expiresAt:exp.value});await audit(c,tenantId,r.actor.username,'grant.update',accountId+'/'+appId+(until?' until='+new Date(until).toISOString():''));return until;});return {ok:true,expiresAt:until};});
@@ -179,7 +183,7 @@ api.get('/admin/audit.csv',{preHandler:admin},async(r,p)=>{const scope=auditScop
 // Many-to-many editing: apply up to 500 account/app changes atomically. Empty permissions end the
 // assignment. Every pair must belong to the tenant; new or widened access needs a live, consented account
 // and an active client. All changes succeed or none do.
-api.put('/admin/grants/batch',{preHandler:write},async(r,p)=>{const {tenantId,changes}=r.body||{};if(!uuid(tenantId)||!Array.isArray(changes)||!changes.length||changes.length>500)return p.code(400).send({error:'invalid_grant'});const seen=new Set();for(const c of changes){if(!c||!uuid(c.accountId)||!uuid(c.appId)||!Array.isArray(c.permissions)||!c.permissions.every(x=>scopes.includes(x))||new Set(c.permissions).size!==c.permissions.length)return p.code(400).send({error:'invalid_grant'});if(!parseExpiry(c.expiresAt).ok)return p.code(400).send({error:'invalid_expiry',maxDays:MAX_GRANT_DAYS});const k=c.accountId+'/'+c.appId;if(seen.has(k))return p.code(400).send({error:'invalid_grant'});seen.add(k);}
+api.put('/admin/grants/batch',{preHandler:write},async(r,p)=>{const {tenantId,changes}=r.body||{};if(!uuid(tenantId)||!Array.isArray(changes)||!changes.length||changes.length>500)return p.code(400).send({error:'invalid_grant'});const seen=new Set();for(const c of changes){if(!c||!uuid(c.accountId)||!uuid(c.appId)||!Array.isArray(c.permissions)||!c.permissions.every(x=>scopes.includes(x))||new Set(c.permissions).size!==c.permissions.length)return p.code(400).send({error:'invalid_grant'});if(personalWithoutLookup(c.permissions))return p.code(400).send({error:'personal_data_needs_lookup',accountId:c.accountId,appId:c.appId});if(!parseExpiry(c.expiresAt).ok)return p.code(400).send({error:'invalid_expiry',maxDays:MAX_GRANT_DAYS});const k=c.accountId+'/'+c.appId;if(seen.has(k))return p.code(400).send({error:'invalid_grant'});seen.add(k);}
  const result=await transaction(async c=>{const live=await c.query('SELECT (SELECT array_agg(id::text) FROM accounts WHERE tenant_id=$1 AND active AND consent_at IS NOT NULL) AS accounts,(SELECT array_agg(id::text) FROM apps WHERE tenant_id=$1 AND active) AS apps,(SELECT array_agg(id::text) FROM accounts WHERE tenant_id=$1) AS all_accounts,(SELECT array_agg(id::text) FROM apps WHERE tenant_id=$1) AS all_apps,(SELECT jsonb_object_agg(id::text,max_scopes) FROM apps WHERE tenant_id=$1) AS limits',[tenantId]);const L=live.rows[0],has=(list,id)=>(list||[]).includes(id.toLowerCase());
   for(const ch of changes){if(!has(L.all_accounts,ch.accountId)||!has(L.all_apps,ch.appId))return 'not_found';if(ch.permissions.length&&(!has(L.accounts,ch.accountId)||!has(L.apps,ch.appId)))return 'not_active';
    const allowed=L.limits[ch.appId.toLowerCase()];if(!ch.permissions.every(x=>allowed.includes(x)))return {error:'exceeds_client_limit',appId:ch.appId,allowed};}
@@ -215,6 +219,13 @@ const GRANT_SQL='SELECT g.*,(a.active AND a.consent_at IS NOT NULL) AS account_a
 const appFor=async r=>{const a=(await db.query('SELECT s.id,s.tenant_id,t.sandbox FROM apps s JOIN tenants t ON t.id=s.tenant_id WHERE '+KEY_MATCH('s')+' AND s.active',[hash(token(r))])).rows[0];if(a?.sandbox)r.sandbox=true;return a;};
 api.addHook('onSend',async(r,p,payload)=>{if(r.sandbox)p.header('X-GetApad-Sandbox','true');return payload;});
 const grantFor=async(r,accountId)=>(await db.query(GRANT_SQL,[hash(token(r)),accountId])).rows[0];
+// Personal data in results (db/024.sql): fields marked personal go only to clients whose assignment has
+// personal_data, checked each time a result is released. The output schema comes from the adapter in use,
+// or failing that from the known lookup types, so a result stored before an adapter change is still
+// filtered; for a type known to neither, nothing is released.
+const KNOWN_LOOKUPS={...fixtureCatalog().lookups,...apadAdapter().lookups};
+const outputOf=(app,type)=>(adapterFor(app.sandbox)?.lookups?.[type]??KNOWN_LOOKUPS[type])?.output;
+const release=(app,type,record,grant)=>withholdPersonal(outputOf(app,type),record,permits(grant,'personal_data'));
 // Job errors an API client may see; anything else is reported as portal_error.
 const CLIENT_ERRORS=new Set(['not_signed_in','no_session','navigation_blocked','invalid_result','invalid_input','unknown_lookup','input_expired','account_not_active','forbidden','lease_expired: outcome unknown','job_timeout','account_revoked']);
 api.get('/v1/lookups',async(r,p)=>{const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});return describeLookups(adapterFor(app.sandbox));});
@@ -241,9 +252,11 @@ api.get('/v1/jobs/:id',async(r,p)=>{if(!uuid(r.params.id))return p.code(400).sen
  const job=(await db.query('SELECT id,tenant_id,account_id,kind,lookup,status,error,output_ciphertext,created_at,finished_at FROM jobs WHERE id=$1 AND tenant_id=$2 AND app_id=$3',[r.params.id,app.tenant_id,app.id])).rows[0];
  if(!job)return p.code(404).send({error:'not_found'});
  // Results are released only while the client still holds lookup access to that account.
- if(!permits(await grantFor(r,job.account_id),'lookup'))return p.code(403).send({error:'forbidden'});
+ const grant=await grantFor(r,job.account_id);
+ if(!permits(grant,'lookup'))return p.code(403).send({error:'forbidden'});
+ const out=release(app,job.lookup,job.output_ciphertext?JSON.parse(unseal(job.output_ciphertext,jobContext(job.tenant_id,job.id))):null,grant);
  return {id:job.id,accountId:job.account_id,type:job.lookup,status:job.status,error:job.error?(CLIENT_ERRORS.has(job.error)?job.error:'portal_error'):null,createdAt:job.created_at,finishedAt:job.finished_at,
-  result:job.output_ciphertext?JSON.parse(unseal(job.output_ciphertext,jobContext(job.tenant_id,job.id))):null,resultExpired:job.status==='succeeded'&&!job.output_ciphertext};});
+  result:out.result,...(out.withheld.length?{withheld:out.withheld}:{}),resultExpired:job.status==='succeeded'&&!job.output_ciphertext};});
 // OpenAPI description of /v1 (docs/openapi.json), with this gateway's address. No key needed.
 const openapi=JSON.parse(await readFile(new URL('../docs/openapi.json',import.meta.url),'utf8'));
 if(String(process.env.PUBLIC_URL||'').startsWith('https://'))openapi.servers=[{url:process.env.PUBLIC_URL.replace(/\/$/,'')}];
@@ -327,8 +340,11 @@ const clientBatch=async(r,p)=>{if(!uuid(r.params.id)){p.code(400).send({error:'i
  const b=(await db.query('SELECT * FROM batches WHERE id=$1 AND tenant_id=$2 AND app_id=$3',[r.params.id,app.tenant_id,app.id])).rows[0];
  if(!b){p.code(404).send({error:'not_found'});return null;}
  // Like a job's result, a batch is released only while the client still holds lookup access to the account.
- if(!permits(await grantFor(r,b.account_id),'lookup')){p.code(403).send({error:'forbidden'});return null;}
- return {app,b};};
+ const grant=await grantFor(r,b.account_id);
+ if(!permits(grant,'lookup')){p.code(403).send({error:'forbidden'});return null;}
+ return {app,b,grant};};
+// A batch item as the client sees it: result filtered for personal data like a single lookup's.
+const releaseItem=(x,i)=>{const out=release(x.app,x.b.lookup,i.result,x.grant);return {...i,result:out.result,...(out.withheld.length?{withheld:out.withheld}:{})};};
 const clientBatchView=async b=>{const v=batchView(b,b.status==='running'?await itemCounts(db,b.id):null);return {...v,stopReason:v.stopReason&&(BATCH_ERRORS.has(v.stopReason)?v.stopReason:'portal_error')};};
 const clientItem=i=>({...i,error:i.error?(BATCH_ERRORS.has(i.error)?i.error:'portal_error'):null});
 api.post('/v1/accounts/:id/batches',{bodyLimit:262144},async(r,p)=>{const {id}=r.params;if(!uuid(id))return p.code(400).send({error:'invalid_request'});
@@ -374,11 +390,11 @@ api.get('/v1/batches/:id',async(r,p)=>{const x=await clientBatch(r,p);if(!x)retu
 api.get('/v1/batches/:id/items',async(r,p)=>{const x=await clientBatch(r,p);if(!x)return;
  const offset=r.query.offset===undefined?0:Number(r.query.offset),limit=r.query.limit===undefined?100:Number(r.query.limit);
  if(!Number.isInteger(offset)||offset<0||!Number.isInteger(limit)||limit<1||limit>MAX_BATCH_ITEMS)return p.code(400).send({error:'invalid_request'});
- return {batchId:x.b.id,total:x.b.total,offset,items:(await batchItems(db,x.b,{offset,limit})).map(clientItem)};});
+ return {batchId:x.b.id,total:x.b.total,offset,items:(await batchItems(db,x.b,{offset,limit})).map(i=>releaseItem(x,clientItem(i)))};});
 // Results as CSV: one line per item, in the order sent. Inputs and results are included while the
 // jobs still hold them (JOB_RESULT_TTL_HOURS); field names are the lookup's own.
 api.get('/v1/batches/:id/results.csv',async(r,p)=>{const x=await clientBatch(r,p);if(!x)return;
- const items=(await batchItems(db,x.b,{limit:MAX_BATCH_ITEMS})).map(clientItem),keys=(f)=>[...new Set(items.flatMap(i=>Object.keys(i[f]||{})))];
+ const items=(await batchItems(db,x.b,{limit:MAX_BATCH_ITEMS})).map(i=>releaseItem(x,clientItem(i))),keys=(f)=>[...new Set(items.flatMap(i=>Object.keys(i[f]||{})))];
  const inKeys=keys('input'),outKeys=keys('result');
  const lines=csvLines([['index','status','error',...inKeys.map(k=>'input.'+k),...outKeys],...items.map(i=>[i.index,i.status,i.error??(i.resultExpired?'result_expired':''),...inKeys.map(k=>i.input?.[k]),...outKeys.map(k=>i.result?.[k])])]);
  return p.header('Content-Type','text/csv; charset=utf-8').header('Content-Disposition',`attachment; filename="batch-${x.b.id}.csv"`).send(lines);});

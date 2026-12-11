@@ -39,6 +39,11 @@ letters and digits. The client needs the lookup permission on the account. The r
 on the lookup: the test portal's (`fixture.evp_vehicle_check`) are the live portal's Verify fields plus
 `classGroup`, listed in docs/EVP.md. The convention is described in docs/PORTAL.md.
 
+The owner's name is personal data. Fields marked `personal: true` in `listLookups()` are returned only
+when the client also holds the `personal_data` permission on the account. Without it they come back as
+`null`, and the job (or batch item) lists them in `withheld`, for example `{..., ownerName: null}` with
+`withheld: ['ownerName']`. The permission is checked each time a result is read.
+
 ## Lookups
 
 `lookup()` queues a job and returns `{jobId}`. `getJob()` reads it, and `waitForJob()` polls until it

@@ -25,8 +25,13 @@ test('per-client permission limits',{skip:!process.env.TEST_DATABASE_URL,timeout
  const S=(await req('/admin/tenants',{method:'POST',body:{name:'Limits '+sfx,sandbox:true}})).id;
  const A1=(await req('/admin/accounts',{method:'POST',body:{tenantId:S,label:'Fleet 1 '+sfx}})).id,A2=(await req('/admin/accounts',{method:'POST',body:{tenantId:S,label:'Fleet 2 '+sfx}})).id;
 
- // Creation: default all three; a limit can be set; invalid limits refused.
- const full=await req('/admin/apps',{method:'POST',body:{tenantId:S,name:'Full '+sfx}});assert.deepEqual(full.maxScopes,['lookup','prepare','submit']);
+ // Creation: default all four; a limit can be set; invalid limits refused.
+ const full=await req('/admin/apps',{method:'POST',body:{tenantId:S,name:'Full '+sfx}});assert.deepEqual(full.maxScopes,['lookup','prepare','submit','personal_data']);
+ // personal_data goes only with lookup, in a limit and in an assignment.
+ assert.deepEqual(await req('/admin/apps',{method:'POST',status:400,body:{tenantId:S,name:'Odd '+sfx,maxScopes:['prepare','personal_data']}}),{error:'invalid_limit'});
+ assert.deepEqual(await req('/admin/grants',{method:'PUT',status:400,body:{tenantId:S,accountId:A1,appId:full.id,permissions:['prepare','personal_data']}}),{error:'personal_data_needs_lookup'});
+ assert.equal((await req('/admin/grants/batch',{method:'PUT',status:400,body:{tenantId:S,changes:[{accountId:A1,appId:full.id,permissions:['personal_data']}]}})).error,'personal_data_needs_lookup');
+ await assert.rejects(db.query("INSERT INTO grants(tenant_id,account_id,app_id,scopes) VALUES($1,$2,$3,ARRAY['personal_data'])",[S,A2,full.id]),/grants_personal_needs_lookup/,'the database refuses it too');
  const rep=await req('/admin/apps',{method:'POST',body:{tenantId:S,name:'Reporting '+sfx,maxScopes:['lookup']}});assert.deepEqual(rep.maxScopes,['lookup']);
  for(const maxScopes of [[],['admin'],['lookup','lookup'],'lookup'])assert.equal((await call('/admin/apps',{method:'POST',body:{tenantId:S,name:'x',maxScopes}})).data.error,'invalid_limit',JSON.stringify(maxScopes));
  assert.deepEqual((await req('/admin/snapshot')).apps.find(x=>x.id===rep.id).max_scopes,['lookup']);

@@ -26,7 +26,20 @@ test('eVP types in a sandbox',{skip:!process.env.TEST_DATABASE_URL,timeout:12000
  const st=(await apad.submissionTypes()).find(s=>s.type==='fixture.evp_registration');
  assert.match(st.rules,/SYARIKAT/);assert.equal(st.payload.vehicleClass.values.length,4);assert.equal(st.payload.ownerIsDriver.type,'boolean');
  const job=await apad.lookupAndWait(A,'fixture.evp_vehicle_check',{plate:'WXY1234'},{intervalMs:100,timeoutMs:20000});
- assert.equal(job.status,'succeeded');assert.ok(validate(vehicleCheck.output,job.result).ok,JSON.stringify(job.result));assert.equal(job.result.ownerName,'SANDBOX OWNER');
+ assert.equal(job.status,'succeeded');assert.ok(validate(vehicleCheck.output,job.result).ok,JSON.stringify(job.result));// Without personal_data the owner's name is withheld; given the permission, the same result shows it.
+ assert.equal(job.result.ownerName,null);assert.deepEqual(job.withheld,['ownerName']);
+ assert.equal((await apad.listLookups()).find(l=>l.type==='fixture.evp_vehicle_check').output.ownerName.personal,true);
+ let batchId;
+ {// Batch items and the CSV are filtered the same way.
+  const batch=await apad.createBatch(A,'fixture.evp_vehicle_check',[{plate:'WXY1234'}]);
+  for(let i=0;i<100&&(await apad.getBatch(batch.id)).status==='running';i++)await sleep(200);
+  const [item]=await apad.allBatchItems(batch.id);assert.equal(item.status,'succeeded');assert.equal(item.result.ownerName,null);assert.deepEqual(item.withheld,['ownerName']);
+  assert.ok(!(await apad.getBatchResultsCsv(batch.id)).includes('SANDBOX OWNER'),'not in the CSV');
+  batchId=batch.id;}
+ await req('/admin/grants',{tenantId:T,accountId:A,appId:X.id,permissions:['lookup','prepare','submit','personal_data']},'PUT');
+ {const [item]=await apad.allBatchItems(batchId);assert.equal(item.result.ownerName,'SANDBOX OWNER');assert.equal(item.withheld,undefined);
+  assert.match(await apad.getBatchResultsCsv(batchId),/SANDBOX OWNER/);}
+ {const again=await apad.getJob(job.id);assert.equal(again.result.ownerName,'SANDBOX OWNER');assert.equal(again.withheld,undefined);}
  assert.equal((await apad.lookupAndWait(A,'fixture.evp_vehicle_check',{plate:'SBX404'},{intervalMs:100})).result.found,false);
  assert.equal((await apad.lookupVehicleByPlate(A,'wxy 1234',{intervalMs:100})).status,'succeeded','lookupVehicleByPlate finds the eVP check');
 

@@ -13,6 +13,8 @@ export interface Job {
   id: string; accountId: string; type: string | null; status: JobStatus; error: string | null;
   createdAt: string; finishedAt: string | null;
   result: Record<string, unknown> | null; resultExpired: boolean;
+  /** Personal fields blanked to null because the client lacks the personal_data permission; absent when none. */
+  withheld?: string[];
 }
 export type SubmissionStatus = 'draft' | 'pending_approval' | 'approved' | 'submitting' | 'submitted' | 'rejected'
   | 'not_submitted' | 'uncertain' | 'declined' | 'cancelled';
@@ -39,6 +41,7 @@ export interface Batch {
 export interface BatchItem {
   index: number; status: BatchItemStatus; error: string | null; jobId: string | null; finishedAt: string | null;
   input: Record<string, unknown> | null; result: Record<string, unknown> | null; resultExpired: boolean;
+  withheld?: string[];
 }
 
 export interface KindUsage { used: number; remaining: number | null }

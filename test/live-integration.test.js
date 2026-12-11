@@ -29,7 +29,7 @@ test('apps get JPJ vehicle data by plate through the live runner',{skip:!process
  const newAccount=label=>req('/admin/accounts',{method:'POST',body:{tenantId,label,username:'u',password:'p',consent:true,consentReference:'test'}}).then(x=>x.id);
  const accountId=await newAccount('IBL operator'),otherAccount=await newAccount('Another operator');
  const app=await req('/admin/apps',{method:'POST',body:{tenantId,name:'get.ride'}});
- for(const a of [accountId,otherAccount])await req('/admin/grants',{method:'PUT',body:{tenantId,accountId:a,appId:app.id,permissions:['lookup']}});
+ for(const a of [accountId,otherAccount])await req('/admin/grants',{method:'PUT',body:{tenantId,accountId:a,appId:app.id,permissions:['lookup','personal_data']}});
  const info=await req('/admin/portal');assert.equal(info.adapter,'apad');assert.equal(info.live,true);assert.equal(info.needsAuthorisation,true);
  assert.deepEqual((await req('/v1/lookups',{key:app.key})).map(x=>x.type),['apad.vehicle']);
  const ask=(plate,{acc=accountId,status=202}={})=>req(`/v1/accounts/${acc}/lookup`,{method:'POST',key:app.key,body:{type:'apad.vehicle',input:{plate}},status});
