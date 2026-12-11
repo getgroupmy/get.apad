@@ -12,9 +12,11 @@ and keeps every rule that applies to a single lookup.
    5 batches running at once (`429 too_many_batches`).
 2. The batch is stored with its items' inputs sealed with `VAULT_KEY`, each bound to its tenant, batch
    and position. The response is `202` with the batch (`status: running`).
-3. The portal worker's feeder looks at running batches on every loop. For each one it checks again
-   that the client still has the `lookup` permission, the client and account are active, the session
-   does not need a new sign-in and the lookup type still exists. It then queues the next items in order,
+3. The portal worker's feeder looks at running batches on every loop (with the live `apad` adapter, the
+   live runner does this for its own account, and only while its page is signed in: docs/LIVE.md). For
+   each one it checks again that the client still has the `lookup` permission, the client and account
+   are active, the session does not need a new sign-in, the lookup type still exists and, for the live
+   `apad` adapter, that a recorded APAD authorisation covers it. It then queues the next items in order,
    up to **3 queued batch items per account**, so 2 of the account's 5 queue places stay free for single
    lookups. Each queued item is counted as one lookup, in the same transaction, under every quota that
    applies.

@@ -95,9 +95,11 @@ async function feedOne(c,id,adapter){
 
 /** Queues what it can of every running batch. Called by the worker on each loop. Returns batches looked at. */
 // sandbox: as for claim(); the worker feeds live organisations' batches, the sandbox runner the others.
-export async function feedBatches(db,adapter,{limit=50,sandbox}={}){
+// tenantId+accountId (both or neither) limit it to one account's batches, for the live runner (src/live.js).
+export async function feedBatches(db,adapter,{limit=50,sandbox,tenantId=null,accountId=null}={}){
  if(typeof sandbox!=='boolean')throw Error('feedBatches needs sandbox: true or false');
- const ids=(await db.query("SELECT b.id FROM batches b JOIN tenants t ON t.id=b.tenant_id WHERE b.status='running' AND t.sandbox=$2 ORDER BY b.created_at LIMIT $1",[limit,sandbox])).rows;
+ if(!tenantId!==!accountId)throw Error('feedBatches needs both tenantId and accountId, or neither');
+ const ids=(await db.query("SELECT b.id FROM batches b JOIN tenants t ON t.id=b.tenant_id WHERE b.status='running' AND t.sandbox=$2 AND ($3::uuid IS NULL OR (b.tenant_id=$3 AND b.account_id=$4)) ORDER BY b.created_at LIMIT $1",[limit,sandbox,tenantId,accountId])).rows;
  for(const {id} of ids){
   const c=await db.connect();
   try{await c.query('BEGIN');await feedOne(c,id,adapter);await c.query('COMMIT');}

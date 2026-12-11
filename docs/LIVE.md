@@ -70,6 +70,13 @@ Nothing changes from docs/API.md: `POST /v1/accounts/:id/lookup {"type":"apad.ve
 returns a job id; `GET /v1/jobs/:id` (or a webhook, docs/WEBHOOKS.md) delivers the result. The SDK's
 `lookupVehicleByPlate` finds the type by its `{plate}` shape.
 
+Bulk lookups (docs/BATCHES.md) work too: `POST /v1/accounts/:id/batches {"type":"apad.vehicle","items":[...]}`.
+The runner queues that account's items a few at a time and runs them one by one in the kept page, with
+the same checks as single lookups. While the page is signed out, the runner queues nothing more and the
+remaining items wait; they continue after the person signs in again (with the normal worker, a session
+needing sign-in stops the batch instead). Items queued together may run in any order. A batch for an
+account with no runner running waits until one is started for it.
+
 Result fields: `found`, `plate`, `make` (JPJ code, e.g. `PRO`), `model`, `yearMade`, `registeredOn`,
 `status`, `engineCc`, `usageType`, `bodyType` (e.g. `MKR`, `JIP`), `seats`, `colour`, `ownerName`.
 The owner's address and the chassis and engine numbers are deliberately not returned. A plate JPJ does
