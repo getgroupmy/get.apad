@@ -20,6 +20,8 @@ Input `{plate}`: uppercase letters and digits, no spaces (the SDK normalises wha
 Output: `found`, `plate`, `make` (JPJ code, e.g. `PRO`), `model`, `yearMade`, `registeredOn`, `status`
 (JPJ code), `engineCc`, `usageType` (`AB`, `AD`, …; meanings not documented), `bodyType` (`MKR`, `JIP`, …),
 `seats`, `colour` (JPJ code), `ownerName`, and one extra field, `classGroup`.
+- `ownerName` is personal data (`personal: true`): `null` for clients without the `personal_data`
+  permission on the account (docs/API.md, Personal data).
 - `classGroup` is derived, not read: `MKR` → `MOTOKAR`, `JIP` → `JIP_VAN`, any other body type → `null`
   (no guess). With whether the owner is an individual or a company, it gives the vehicle class.
 - **Left out on purpose:** owner address, chassis and engine numbers. JPJ returns them, but the dialog

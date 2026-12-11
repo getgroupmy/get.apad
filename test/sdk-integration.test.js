@@ -33,7 +33,7 @@ test('SDK lookups, plate lookups, submissions and verified webhooks against Post
  const sfx=randomBytes(3).toString('hex'),tenantId=(await req('/admin/tenants',{method:'POST',body:{name:'SDK '+sfx}})).id;
  const account=(await req('/admin/accounts',{method:'POST',body:{tenantId,label:'SDK account',username:'u',password:'p',consent:true,consentReference:'test'}})).id;
  const app=await req('/admin/apps',{method:'POST',body:{tenantId,name:'SDK client'}}),bare=await req('/admin/apps',{method:'POST',body:{tenantId,name:'SDK no access'}});
- await req('/admin/grants',{method:'PUT',body:{tenantId,accountId:account,appId:app.id,permissions:['lookup','prepare','submit']}});
+ await req('/admin/grants',{method:'PUT',body:{tenantId,accountId:account,appId:app.id,permissions:['lookup','prepare','submit','personal_data']}});
  const password='long-test-password-'+sfx;await req('/admin/users',{method:'POST',body:{username:'op-'+sfx,password,role:'operator',tenantId}});
  const operator=(await req('/admin/session/login',{method:'POST',key:'',body:{username:'op-'+sfx,password}})).token;
  const adapter=loadAdapter('fixture',{baseUrl:portal.url});const browser=await chromium.launch();t.after(()=>browser.close());

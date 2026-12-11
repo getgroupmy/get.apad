@@ -5,7 +5,9 @@ import {createHash} from 'node:crypto';
 // changed and the adapter needs updating.
 //
 // Field spec: {type:'string'|'date'|'boolean'|'integer'|'enum', nullable?, pattern? (string),
-//              maxLength? (string), values? (enum), min?/max? (integer), description?}
+//              maxLength? (string), values? (enum), min?/max? (integer), description?,
+//              personal? (output fields only: personal data about someone, such as the vehicle owner's
+//              name. Must be nullable. Released only to clients with the personal_data permission.)}
 const isDate=s=>{if(typeof s!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(s))return false;const d=new Date(s+'T00:00:00Z');return !Number.isNaN(d.getTime())&&d.toISOString().slice(0,10)===s;};
 
 function checkField(spec,v){
@@ -30,9 +32,22 @@ export function validate(schema,value){
  return fields.length?{ok:false,fields:[...new Set(fields)].sort()}:{ok:true,value:out};
 }
 
+// Output fields marked personal.
+export const personalFields=schema=>Object.entries(schema||{}).filter(([,s])=>s.personal).map(([k])=>k);
+
+// What a client may see of a stored result. With the personal_data permission, everything. Without
+// it, personal fields are set to null and named in withheld. With no schema to go by (the lookup type
+// is no longer offered), nothing is released: default deny. Returns {result, withheld}.
+export function withholdPersonal(schema,record,allowed){
+ if(!record||allowed)return {result:record,withheld:[]};
+ if(!schema)return {result:null,withheld:['*']};
+ const withheld=personalFields(schema).filter(k=>Object.hasOwn(record,k)&&record[k]!==null);
+ return {result:withheld.length?{...record,...Object.fromEntries(withheld.map(k=>[k,null]))}:record,withheld};
+}
+
 // JSON-safe description for API clients and the console.
 export function describeSchema(schema){
- return Object.fromEntries(Object.entries(schema).map(([k,s])=>[k,{type:s.type,...(s.nullable?{nullable:true}:{}),...(s.pattern?{pattern:s.pattern.source}:{}),...(s.type==='string'?{maxLength:s.maxLength??200}:{}),...(s.values?{values:[...s.values]}:{}),...(s.min!==undefined?{min:s.min}:{}),...(s.max!==undefined?{max:s.max}:{}),...(s.description?{description:s.description}:{})}]));
+ return Object.fromEntries(Object.entries(schema).map(([k,s])=>[k,{type:s.type,...(s.nullable?{nullable:true}:{}),...(s.pattern?{pattern:s.pattern.source}:{}),...(s.type==='string'?{maxLength:s.maxLength??200}:{}),...(s.values?{values:[...s.values]}:{}),...(s.personal?{personal:true}:{}),...(s.min!==undefined?{min:s.min}:{}),...(s.max!==undefined?{max:s.max}:{}),...(s.description?{description:s.description}:{})}]));
 }
 
 export const describeLookups=adapter=>Object.entries(adapter?.lookups||{}).map(([type,l])=>({type,description:l.description,input:describeSchema(l.input),output:describeSchema(l.output)}));

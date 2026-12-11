@@ -2420,8 +2420,10 @@
     "enum": [
      "lookup",
      "prepare",
-     "submit"
-    ]
+     "submit",
+     "personal_data"
+    ],
+    "description": "personal_data releases result fields marked personal (such as ownerName); it is given only together with lookup."
    },
    "Account": {
     "type": "object",
@@ -2509,6 +2511,10 @@
      },
      "description": {
       "type": "string"
+     },
+     "personal": {
+      "type": "boolean",
+      "description": "Personal data: returned only to clients holding the personal_data permission on the account, otherwise null."
      }
     }
    },
@@ -2623,6 +2629,13 @@
        "null"
       ],
       "description": "Matches the lookup's output schema."
+     },
+     "withheld": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Personal fields blanked to null in result because the client lacks the personal_data permission on the account (checked each time the result is read). Absent when nothing was withheld."
      },
      "resultExpired": {
       "type": "boolean"
@@ -2950,6 +2963,13 @@
        "object",
        "null"
       ]
+     },
+     "withheld": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Personal fields blanked to null in result because the client lacks the personal_data permission on the account (checked each time the result is read). Absent when nothing was withheld."
      },
      "resultExpired": {
       "type": "boolean"

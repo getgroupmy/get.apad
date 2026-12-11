@@ -43,7 +43,7 @@ export const vehicleOutput={
  bodyType:{...code(6),description:'JPJ body type code, e.g. MKR, JIP'},
  seats:{type:'integer',min:0,max:200,nullable:true},
  colour:{...code(6),description:'JPJ colour code'},
- ownerName:{type:'string',maxLength:150,nullable:true},
+ ownerName:{type:'string',maxLength:150,nullable:true,personal:true,description:'Registered owner, as JPJ holds it. Personal data: null unless the client has the personal_data permission'},
 };
 
 const str=v=>typeof v==='string'&&v.trim()?v.trim():null;

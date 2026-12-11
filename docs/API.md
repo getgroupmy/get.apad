@@ -10,7 +10,7 @@ Admin routes use Authorization: Bearer with ADMIN_TOKEN or a console session tok
 - POST /admin/accounts {tenantId,label,username,password,consent:true,consentReference} (stores encrypted credentials and a consent record; does not verify login). Without consent the request is refused with consent_required.
 - POST /admin/accounts/:id/pause {tenantId,reason,until?} pauses an account and POST /admin/accounts/:id/resume {tenantId} resumes it. See "Pausing an account" below.
 - POST /admin/accounts/:id/revoke {tenantId} withdraws the account: credentials are wiped, its assignments end and it cannot be re-enabled.
-- POST /admin/apps {tenantId,name,maxScopes?} returns {id,key,maxScopes}: the one-time API key, and the client's permission limit (default all three; 400 invalid_limit). See "Permission limits" below.
+- POST /admin/apps {tenantId,name,maxScopes?} returns {id,key,maxScopes}: the one-time API key, and the client's permission limit (default all four; 400 invalid_limit). See "Permission limits" below.
 - PUT /admin/apps/:id/limits {tenantId,maxScopes:["lookup"]} changes the limit (at least one permission) and returns {maxScopes,reducedAssignments,endedAssignments}.
 - POST /admin/apps/:id/rotate {tenantId,overlapHours?} returns {key,previousKeyValidUntil}: a new one-time key. Without overlapHours (or 0) the old key stops working immediately; with 1 to 168 it keeps working that long as the old key (400 invalid_overlap otherwise). Every rotation ends any earlier old key. POST /admin/apps/:id/end-previous-key {tenantId} ends the old key now (404 when there is none). See "Key rotation" below.
 - POST /admin/apps/:id/revoke {tenantId} disables the client and its key permanently.
@@ -68,11 +68,19 @@ Every /v1 request whose key belongs to an API client is logged once answered, so
 - Entries are deleted after the organisation's request log period: 30 days by default (`REQUEST_LOG_RETENTION_DAYS`), 1 to 365 days per organisation (`requestLogDays`, docs/RETENTION.md).
 
 ## Permission limits
-Each API client has a permission limit: the most it may ever be allowed to do (`lookup`, `prepare`, `submit`; all three by default). A reporting or read-only client can be limited to `lookup`, so it can never be given submission access by mistake.
+Each API client has a permission limit: the most it may ever be allowed to do (`lookup`, `prepare`, `submit`, `personal_data`; all four by default). A reporting or read-only client can be limited to `lookup`, so it can never be given submission access by mistake.
 - An assignment (PUT /admin/grants, PUT /admin/grants/batch) that would go beyond the limit is refused with 409 `exceeds_client_limit`. The database refuses it too (db/016.sql).
 - Lowering a limit removes the dropped permissions from all of the client's assignments in the same transaction; an assignment left with none ends. The response says how many were reduced and ended, and the change is audited as `app.limit`.
 - Every request and every job checks the limit again when it runs, with the assignment: work a client queued before its limit was lowered is refused (`forbidden`, or `client_not_permitted` when a submission is approved).
 - GET /v1/accounts lists only the permissions within the limit.
+
+## Personal data
+Lookup results can hold personal data, such as the registered owner's name in a vehicle check. Output fields that are personal data are marked `personal: true` in GET /v1/lookups (and in each adapter's schema).
+- They are returned only to a client whose assignment for the account has `personal_data` as well as `lookup`. For other clients the field is `null`, and the job or batch item lists it in `withheld` (e.g. `"withheld":["ownerName"]`); results.csv blanks it in the same way.
+- The permission is checked each time a result is read, not when the job ran: giving or taking it away applies at once to results already stored. Stored results are not changed.
+- `personal_data` goes only with `lookup`: an assignment or a permission limit with it but without lookup is refused (400 `personal_data_needs_lookup` for assignments, `invalid_limit` for limits; the database refuses such an assignment too, db/024.sql).
+- No assignment had it when it was introduced: an owner or operator gives it on purpose, in the console's assignment grid ("Personal data", which asks for confirmation). Changes are audited like other assignment changes.
+- A result of a type the gateway no longer knows is not released at all to a client without the permission (`result:null`, `withheld:["*"]`).
 
 ## Audit log search
 

@@ -33,7 +33,9 @@ Job types: `session_check` (console only), `lookup` (API clients with the lookup
 ## Typed lookups
 An adapter declares each lookup it supports with a typed input and output schema
 (src/portal/schema.js: string with pattern and length, date `YYYY-MM-DD`, boolean, integer with range,
-enum; every field required, `nullable` for "may be empty", unknown fields rejected).
+enum; every field required, `nullable` for "may be empty", unknown fields rejected). An output field
+that is personal data is marked `personal: true`; it is released only to clients holding the
+`personal_data` permission (docs/API.md, Personal data).
 
 - The API validates the input before anything is queued (400 `invalid_input` with the failing field names).
 - The worker validates it again when the job runs.

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validate,describeSchema,describeLookups} from '../src/portal/schema.js';
+import {validate,describeSchema,describeLookups,personalFields,withholdPersonal} from '../src/portal/schema.js';
+import {vehicleOutput} from '../src/portal/apad.js';
 import {loadAdapter} from '../src/portal/adapters.js';
 
 const S={ref:{type:'string',pattern:/^[A-Z]{1,3}$/,maxLength:3},n:{type:'integer',min:1,max:9},on:{type:'boolean'},when:{type:'date',nullable:true},kind:{type:'enum',values:['a','b']}};
@@ -29,4 +30,16 @@ test('schemas are described without RegExp objects',()=>{
  assert.deepEqual(describeLookups(null),[]);
  const l=describeLookups(loadAdapter('fixture',{baseUrl:'http://127.0.0.1:9'}));
  assert.deepEqual(l.map(x=>x.type),['fixture.record','fixture.evp_vehicle_check']);assert.deepEqual(Object.keys(l[0].output),['found','reference','status','validUntil']);
+});
+
+test('personal fields are withheld without the permission',()=>{
+ assert.deepEqual(personalFields(vehicleOutput),['ownerName']);assert.equal(describeSchema(vehicleOutput).ownerName.personal,true);assert.equal(describeSchema(vehicleOutput).plate.personal,undefined);
+ const rec={found:true,plate:'WXY1234',ownerName:'ALICE TAN'};
+ assert.deepEqual(withholdPersonal(vehicleOutput,rec,true),{result:rec,withheld:[]});
+ assert.deepEqual(withholdPersonal(vehicleOutput,rec,false),{result:{found:true,plate:'WXY1234',ownerName:null},withheld:['ownerName']});
+ assert.equal(rec.ownerName,'ALICE TAN','the stored record is not changed');
+ assert.deepEqual(withholdPersonal(vehicleOutput,{found:false,plate:'X1',ownerName:null},false).withheld,[],'nothing to withhold when already null');
+ assert.deepEqual(withholdPersonal(vehicleOutput,null,false),{result:null,withheld:[]});
+ assert.deepEqual(withholdPersonal(undefined,rec,false),{result:null,withheld:['*']},'an unknown type releases nothing');
+ assert.deepEqual(withholdPersonal(undefined,rec,true),{result:rec,withheld:[]});
 });
