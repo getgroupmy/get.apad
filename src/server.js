@@ -31,6 +31,7 @@ import {FIELDS as RETENTION_FIELDS,LIMITS as RETENTION_LIMITS,policyFor,runReten
 import {MAX_ITEMS as MAX_BATCH_ITEMS,MAX_RUNNING_PER_APP as MAX_RUNNING_BATCHES,createBatch,cancelBatch,itemCounts,batchView,batchItems} from './batches.js';
 import {MAX_RANGES,clientAddress,recordRefusal,parseRanges,setRanges,allowlistView} from './allowlist.js';
 import {errorCode,entryFor,insertEntry,parseFilters as requestFilters,listRequests} from './request-log.js';
+import {recordReleases,parseFilters as releaseFilters,listReleases,exportReleases} from './personal-data-log.js';
 import {parseSince,replayOne,replayFailed,listDeliveries,parseListQuery as deliveryQuery} from './webhook-replay.js';
 import {sandboxAdapter,startSandbox,KEY_PREFIX as SANDBOX_KEY_PREFIX,sealEmptySession} from './sandbox.js';
 import {ALL,KINDS,QuotaExceeded,countUsage,clientUsage,headroom,checkTimezone,currentPeriod,scopeOf,timezone} from './usage.js';
@@ -226,6 +227,8 @@ const grantFor=async(r,accountId)=>(await db.query(GRANT_SQL,[hash(token(r)),acc
 const KNOWN_LOOKUPS={...fixtureCatalog().lookups,...apadAdapter().lookups};
 const outputOf=(app,type)=>(adapterFor(app.sandbox)?.lookups?.[type]??KNOWN_LOOKUPS[type])?.output;
 const release=(app,type,record,grant)=>withholdPersonal(outputOf(app,type),record,permits(grant,'personal_data'));
+// Lookup types whose input is exactly {plate}: what the access log's plate search looks in.
+const PLATE_LOOKUPS=[...new Set([KNOWN_LOOKUPS,portal?.lookups,sandbox?.lookups].flatMap(l=>Object.entries(l||{})).filter(([,d])=>Object.keys(d.input||{}).join()==='plate').map(([k])=>k))];
 // Job errors an API client may see; anything else is reported as portal_error.
 const CLIENT_ERRORS=new Set(['not_signed_in','no_session','navigation_blocked','invalid_result','invalid_input','unknown_lookup','input_expired','account_not_active','forbidden','lease_expired: outcome unknown','job_timeout','account_revoked']);
 api.get('/v1/lookups',async(r,p)=>{const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});return describeLookups(adapterFor(app.sandbox));});
@@ -249,12 +252,15 @@ api.post('/v1/accounts/:id/lookup',async(r,p)=>{const {id}=r.params;if(!uuid(id)
  if(typeof out==='string')return p.code(out==='queue_full'?429:409).send({error:out});quotaHeaders(p,out.usage);return p.code(202).send({jobId:out.jobId,status:out.status});});
 api.get('/v1/jobs/:id',async(r,p)=>{if(!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});
  const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});
- const job=(await db.query('SELECT id,tenant_id,account_id,kind,lookup,status,error,output_ciphertext,created_at,finished_at FROM jobs WHERE id=$1 AND tenant_id=$2 AND app_id=$3',[r.params.id,app.tenant_id,app.id])).rows[0];
+ const job=(await db.query('SELECT id,tenant_id,account_id,kind,lookup,status,error,input_ciphertext,output_ciphertext,created_at,finished_at FROM jobs WHERE id=$1 AND tenant_id=$2 AND app_id=$3',[r.params.id,app.tenant_id,app.id])).rows[0];
  if(!job)return p.code(404).send({error:'not_found'});
  // Results are released only while the client still holds lookup access to that account.
  const grant=await grantFor(r,job.account_id);
  if(!permits(grant,'lookup'))return p.code(403).send({error:'forbidden'});
  const out=release(app,job.lookup,job.output_ciphertext?JSON.parse(unseal(job.output_ciphertext,jobContext(job.tenant_id,job.id))):null,grant);
+ // Personal data sent is logged first (src/personal-data-log.js); if that fails, nothing is sent.
+ if(out.released.length)await recordReleases(db,[{tenantId:app.tenant_id,appId:app.id,accountId:job.account_id,lookup:job.lookup,fields:out.released,via:'job',jobId:job.id,
+  input:job.input_ciphertext?JSON.parse(unseal(job.input_ciphertext,jobContext(job.tenant_id,job.id))):null,requestId:r.id}]);
  return {id:job.id,accountId:job.account_id,type:job.lookup,status:job.status,error:job.error?(CLIENT_ERRORS.has(job.error)?job.error:'portal_error'):null,createdAt:job.created_at,finishedAt:job.finished_at,
   result:out.result,...(out.withheld.length?{withheld:out.withheld}:{}),resultExpired:job.status==='succeeded'&&!job.output_ciphertext};});
 // OpenAPI description of /v1 (docs/openapi.json), with this gateway's address. No key needed.
@@ -344,7 +350,11 @@ const clientBatch=async(r,p)=>{if(!uuid(r.params.id)){p.code(400).send({error:'i
  if(!permits(grant,'lookup')){p.code(403).send({error:'forbidden'});return null;}
  return {app,b,grant};};
 // A batch item as the client sees it: result filtered for personal data like a single lookup's.
-const releaseItem=(x,i)=>{const out=release(x.app,x.b.lookup,i.result,x.grant);return {...i,result:out.result,...(out.withheld.length?{withheld:out.withheld}:{})};};
+// The personal data sent is logged (one row per item) before the response goes out.
+const releaseItems=async(r,x,list,via)=>{const sent=[],items=list.map(i0=>{const i=clientItem(i0),out=release(x.app,x.b.lookup,i.result,x.grant);
+  if(out.released.length)sent.push({tenantId:x.app.tenant_id,appId:x.app.id,accountId:x.b.account_id,lookup:x.b.lookup,fields:out.released,via,jobId:i.jobId,batchId:x.b.id,itemIndex:i.index,input:i.input,requestId:r.id});
+  return {...i,result:out.result,...(out.withheld.length?{withheld:out.withheld}:{})};});
+ await recordReleases(db,sent);return items;};
 const clientBatchView=async b=>{const v=batchView(b,b.status==='running'?await itemCounts(db,b.id):null);return {...v,stopReason:v.stopReason&&(BATCH_ERRORS.has(v.stopReason)?v.stopReason:'portal_error')};};
 const clientItem=i=>({...i,error:i.error?(BATCH_ERRORS.has(i.error)?i.error:'portal_error'):null});
 api.post('/v1/accounts/:id/batches',{bodyLimit:262144},async(r,p)=>{const {id}=r.params;if(!uuid(id))return p.code(400).send({error:'invalid_request'});
@@ -390,11 +400,11 @@ api.get('/v1/batches/:id',async(r,p)=>{const x=await clientBatch(r,p);if(!x)retu
 api.get('/v1/batches/:id/items',async(r,p)=>{const x=await clientBatch(r,p);if(!x)return;
  const offset=r.query.offset===undefined?0:Number(r.query.offset),limit=r.query.limit===undefined?100:Number(r.query.limit);
  if(!Number.isInteger(offset)||offset<0||!Number.isInteger(limit)||limit<1||limit>MAX_BATCH_ITEMS)return p.code(400).send({error:'invalid_request'});
- return {batchId:x.b.id,total:x.b.total,offset,items:(await batchItems(db,x.b,{offset,limit})).map(i=>releaseItem(x,clientItem(i)))};});
+ return {batchId:x.b.id,total:x.b.total,offset,items:await releaseItems(r,x,await batchItems(db,x.b,{offset,limit}),'batch_items')};});
 // Results as CSV: one line per item, in the order sent. Inputs and results are included while the
 // jobs still hold them (JOB_RESULT_TTL_HOURS); field names are the lookup's own.
 api.get('/v1/batches/:id/results.csv',async(r,p)=>{const x=await clientBatch(r,p);if(!x)return;
- const items=(await batchItems(db,x.b,{limit:MAX_BATCH_ITEMS})).map(i=>releaseItem(x,clientItem(i))),keys=(f)=>[...new Set(items.flatMap(i=>Object.keys(i[f]||{})))];
+ const items=await releaseItems(r,x,await batchItems(db,x.b,{limit:MAX_BATCH_ITEMS}),'batch_csv'),keys=(f)=>[...new Set(items.flatMap(i=>Object.keys(i[f]||{})))];
  const inKeys=keys('input'),outKeys=keys('result');
  const lines=csvLines([['index','status','error',...inKeys.map(k=>'input.'+k),...outKeys],...items.map(i=>[i.index,i.status,i.error??(i.resultExpired?'result_expired':''),...inKeys.map(k=>i.input?.[k]),...outKeys.map(k=>i.result?.[k])])]);
  return p.header('Content-Type','text/csv; charset=utf-8').header('Content-Disposition',`attachment; filename="batch-${x.b.id}.csv"`).send(lines);});
@@ -650,6 +660,22 @@ api.post('/v1/webhook/replay',async(r,p)=>{const since=parseSince(r.body?.since)
 api.get('/admin/requests',{preHandler:admin},async(r,p)=>{const t=tenantQuery(r,p);if(!t)return;const f=requestFilters(r.query,{withApp:true});if(f.invalid)return p.code(400).send({error:'invalid_request'});return listRequests(db,t,f);});
 api.get('/v1/requests',async(r,p)=>{const app=await appFor(r);if(!app)return p.code(401).send({error:'unauthorized'});const f=requestFilters(r.query);if(f.invalid)return p.code(400).send({error:'invalid_request'});
  return listRequests(db,app.tenant_id,{...f,appId:app.id},{withApp:false});});
+
+// ---- Personal data access log (db/025.sql, src/personal-data-log.js) ----
+// Listing by client, account or job: every console user of the organisation. Searching by plate and
+// exporting: operators and owners, audited (without the plate).
+api.get('/admin/personal-data-log',{preHandler:admin},async(r,p)=>{const t=tenantQuery(r,p);if(!t)return;const {plate,...q}=r.query||{};if(plate!==undefined)return p.code(400).send({error:'invalid_request'});
+ const f=releaseFilters(q);if(f.invalid)return p.code(400).send({error:'invalid_request'});return listReleases(db,t,f);});
+const releaseSearch=(r,p,opts)=>{const {tenantId,...q}=r.body||{};if(!uuid(tenantId)){p.code(400).send({error:'invalid_request'});return null;}
+ const f=releaseFilters(q,{plateLookups:PLATE_LOOKUPS,...opts});if(f.invalid){p.code(400).send({error:f.error||'invalid_request'});return null;}return {tenantId,f};};
+const searchNote=f=>['appId','accountId','jobId'].filter(k=>f[k]).map(k=>k+'='+f[k]).concat(f.plate?['by plate']:[]).join(' ')||'all';
+api.post('/admin/personal-data-log/search',{preHandler:write},async(r,p)=>{const s=releaseSearch(r,p);if(!s)return;
+ if(s.f.plate)await audit(db,s.tenantId,r.actor.username,'personal_data_log.search',searchNote(s.f));return listReleases(db,s.tenantId,s.f);});
+api.post('/admin/personal-data-log/export',{preHandler:write},async(r,p)=>{const s=releaseSearch(r,p,{forExport:true});if(!s)return;
+ const names=async(sql)=>Object.fromEntries((await db.query(sql,[s.tenantId])).rows.map(x=>[x.id,x.name]));
+ const out=await exportReleases(db,s.tenantId,s.f,{apps:await names('SELECT id,name FROM apps WHERE tenant_id=$1'),accounts:await names('SELECT id,label AS name FROM accounts WHERE tenant_id=$1')});
+ await audit(db,s.tenantId,r.actor.username,'personal_data_log.export',`${searchNote(s.f)} rows=${out.count}${out.truncated?' truncated':''}`);
+ return p.header('Content-Type','text/csv; charset=utf-8').header('Content-Disposition','attachment; filename="personal-data-log.csv"').header('X-Truncated',String(out.truncated)).send(out.csv);});
 
 // ---- IP allowlists (db/013.sql, src/allowlist.js). An empty list lets the key be used from any address. ----
 api.get('/admin/apps/:id/ip-allowlist',{preHandler:admin},async(r,p)=>{const tenantId=r.query?.tenantId;if(!uuid(tenantId)||!uuid(r.params.id))return p.code(400).send({error:'invalid_request'});if(!allowed(r.actor,tenantId))return p.code(403).send({error:'forbidden'});

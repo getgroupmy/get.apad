@@ -11,11 +11,12 @@ organisation can set its own periods. A revoked APAD account's stored data can b
 | Ended bulk lookups (the batch and its items) | after the batch ends | 90 days | 1 day – 10 years | `batchDays` (`BATCH_RETENTION_DAYS`) |
 | Webhook delivery records (ids and statuses only) | after delivery, or after the gateway gave up | 30 days | 1 – 365 days | `webhookDays` (`WEBHOOK_RETENTION_DAYS`) |
 | API request log (route, status, error code, address; no bodies) | after the request | 30 days | 1 – 365 days | `requestLogDays` (`REQUEST_LOG_RETENTION_DAYS`) |
+| Personal data access log (who was sent personal data; no values, plates only as a keyed hash) | after the entry | 365 days | 30 days – 10 years | `personalDataLogDays` (`PERSONAL_DATA_LOG_RETENTION_DAYS`) |
 
 The environment variables set the gateway defaults. In the console, **Activity → Data retention**
 shows an organisation's periods; operators can change them (a blank field uses the default) and remove
 what is due at once. The API is `GET /admin/retention?tenantId`, `PUT /admin/retention {tenantId, jobDataHours?,
-submissionContentDays?, batchDays?, webhookDays?, requestLogDays?}` (null returns a period to the default) and
+submissionContentDays?, batchDays?, webhookDays?, requestLogDays?, personalDataLogDays?}` (null returns a period to the default) and
 `POST /admin/retention/run {tenantId}`. Changes and runs are audited.
 
 The purge never touches:
@@ -49,8 +50,10 @@ When an account holder asks for their data to be erased:
 Erasure removes, for that account: lookup inputs and results, submission payloads and receipts, its
 bulk lookups and their items, and any portal session; its label becomes "Erased account" and its consent
 reference is cleared. It keeps the account id (the audit log and usage refer to it), job and submission
-records without their content, usage counts and the audit log. The audit log records `account.erase`
-with counts only. Erasure cannot be undone.
+records without their content, usage counts and the audit log. Its personal data access log entries
+(who was sent the owner's name) stay until their own period ends, but their plate hashes are cleared, so
+they can no longer be found by plate. The audit log records `account.erase` with counts only. Erasure
+cannot be undone.
 
 It is refused with `409` when the account is not revoked (`not_revoked`), was already erased
 (`already_erased`), or still has a job queued or running or a submission `approved`, `submitting` or
