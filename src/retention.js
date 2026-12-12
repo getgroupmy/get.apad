@@ -3,19 +3,19 @@
 // The purge runs on every API instance (housekeeping), one instance at a time, and can be started for one
 // organisation from the console. It only clears or deletes data whose period has passed and whose work
 // has ended: lookup inputs and results, payloads and receipts of submissions in a final status, ended
-// bulk lookups, finished webhook deliveries and API request log entries. It never touches the audit log or usage counts.
+// bulk lookups, finished webhook deliveries, API request log entries and personal data access log entries. It never touches the audit log or usage counts.
 import {cancelBatch} from './batches.js';
 
 const num=(v,d)=>{const n=Number(v);return Number.isInteger(n)&&n>0?n:d;};
-export const FIELDS={jobDataHours:'job_data_hours',submissionContentDays:'submission_content_days',batchDays:'batch_days',webhookDays:'webhook_days',requestLogDays:'request_log_days'};
-export const LIMITS={jobDataHours:[1,2160],submissionContentDays:[1,3650],batchDays:[1,3650],webhookDays:[1,365],requestLogDays:[1,365]};
+export const FIELDS={jobDataHours:'job_data_hours',submissionContentDays:'submission_content_days',batchDays:'batch_days',webhookDays:'webhook_days',requestLogDays:'request_log_days',personalDataLogDays:'personal_data_log_days'};
+export const LIMITS={jobDataHours:[1,2160],submissionContentDays:[1,3650],batchDays:[1,3650],webhookDays:[1,365],requestLogDays:[1,365],personalDataLogDays:[30,3650]};
 // Gateway defaults, from the environment.
 export const defaults=(env=process.env)=>({jobDataHours:num(env.JOB_RESULT_TTL_HOURS,24),submissionContentDays:num(env.SUBMISSION_RETENTION_DAYS,90),
- batchDays:num(env.BATCH_RETENTION_DAYS,90),webhookDays:num(env.WEBHOOK_RETENTION_DAYS,30),requestLogDays:num(env.REQUEST_LOG_RETENTION_DAYS,30)});
+ batchDays:num(env.BATCH_RETENTION_DAYS,90),webhookDays:num(env.WEBHOOK_RETENTION_DAYS,30),requestLogDays:num(env.REQUEST_LOG_RETENTION_DAYS,30),personalDataLogDays:num(env.PERSONAL_DATA_LOG_RETENTION_DAYS,365)});
 // A submission in one of these will not change again, except not_submitted, which only a new human
 // approval can resend (refused once its payload is gone).
 export const FINAL_SUBMISSION=['submitted','rejected','not_submitted','declined','cancelled'];
-const CATEGORIES=['jobData','submissionContent','batches','webhookDeliveries','requestLog'];
+const CATEGORIES=['jobData','submissionContent','batches','webhookDeliveries','requestLog','personalDataLog'];
 
 /** One organisation's settings: {defaults, overrides (null = default), effective, updatedBy, updatedAt, lastPurgeAt, lastPurge}. */
 export async function policyFor(db,tenantId,env=process.env){
@@ -47,6 +47,8 @@ async function purgeIn(c,tenantId,d){
   AND w.status<>'pending' AND w.created_at<=now()-make_interval(days=>coalesce(r.webhook_days,$1)) RETURNING w.tenant_id`,[d.webhookDays,one]);
  out.requestLog=await byTenant(c,`DELETE FROM api_requests q USING ${POLICY} WHERE q.tenant_id=t.id AND ($2::uuid IS NULL OR t.id=$2)
   AND q.at<=now()-make_interval(days=>coalesce(r.request_log_days,$1)) RETURNING q.tenant_id`,[d.requestLogDays,one]);
+ out.personalDataLog=await byTenant(c,`DELETE FROM personal_data_releases x USING ${POLICY} WHERE x.tenant_id=t.id AND ($2::uuid IS NULL OR t.id=$2)
+  AND x.at<=now()-make_interval(days=>coalesce(r.personal_data_log_days,$1)) RETURNING x.tenant_id`,[d.personalDataLogDays,one]);
  return out;
 }
 
@@ -98,7 +100,9 @@ export async function eraseAccount(c,{tenantId,accountId,by,reference}){
  const counts={
   jobData:await n('UPDATE jobs SET input_ciphertext=NULL,output_ciphertext=NULL WHERE tenant_id=$1 AND account_id=$2 AND (input_ciphertext IS NOT NULL OR output_ciphertext IS NOT NULL)'),
   submissionContent:await n('UPDATE submissions SET payload_ciphertext=NULL,receipt_ciphertext=NULL,content_purged_at=now() WHERE tenant_id=$1 AND account_id=$2 AND (payload_ciphertext IS NOT NULL OR receipt_ciphertext IS NOT NULL)'),
-  batches:0,portalSession:await n('DELETE FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2')};
+  batches:0,portalSession:await n('DELETE FROM browser_sessions WHERE tenant_id=$1 AND account_id=$2'),
+  // The access log keeps who was sent what, but can no longer be searched by plate for this account.
+  personalDataLogSubjects:await n('UPDATE personal_data_releases SET subject_hash=NULL WHERE tenant_id=$1 AND account_id=$2 AND subject_hash IS NOT NULL')};
  const ids=(await c.query('SELECT id FROM batches WHERE tenant_id=$1 AND account_id=$2',[tenantId,accountId])).rows.map(x=>x.id);
  if(ids.length)counts.batches=(await deleteBatches(c,ids))[tenantId]||0;
  await c.query("UPDATE accounts SET label='Erased account',consent_reference=NULL,credential_ciphertext='',erased_at=now(),erased_by=$3,erasure_reference=$4 WHERE tenant_id=$1 AND id=$2",[tenantId,accountId,by,reference]);

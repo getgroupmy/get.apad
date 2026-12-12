@@ -35,11 +35,12 @@ test('schemas are described without RegExp objects',()=>{
 test('personal fields are withheld without the permission',()=>{
  assert.deepEqual(personalFields(vehicleOutput),['ownerName']);assert.equal(describeSchema(vehicleOutput).ownerName.personal,true);assert.equal(describeSchema(vehicleOutput).plate.personal,undefined);
  const rec={found:true,plate:'WXY1234',ownerName:'ALICE TAN'};
- assert.deepEqual(withholdPersonal(vehicleOutput,rec,true),{result:rec,withheld:[]});
- assert.deepEqual(withholdPersonal(vehicleOutput,rec,false),{result:{found:true,plate:'WXY1234',ownerName:null},withheld:['ownerName']});
+ assert.deepEqual(withholdPersonal(vehicleOutput,rec,true),{result:rec,withheld:[],released:['ownerName']});
+ assert.deepEqual(withholdPersonal(vehicleOutput,rec,false),{result:{found:true,plate:'WXY1234',ownerName:null},withheld:['ownerName'],released:[]});
  assert.equal(rec.ownerName,'ALICE TAN','the stored record is not changed');
  assert.deepEqual(withholdPersonal(vehicleOutput,{found:false,plate:'X1',ownerName:null},false).withheld,[],'nothing to withhold when already null');
- assert.deepEqual(withholdPersonal(vehicleOutput,null,false),{result:null,withheld:[]});
- assert.deepEqual(withholdPersonal(undefined,rec,false),{result:null,withheld:['*']},'an unknown type releases nothing');
- assert.deepEqual(withholdPersonal(undefined,rec,true),{result:rec,withheld:[]});
+ assert.deepEqual(withholdPersonal(vehicleOutput,null,false),{result:null,withheld:[],released:[]});
+ assert.deepEqual(withholdPersonal(vehicleOutput,{found:false,plate:'X1',ownerName:null},true).released,[],'nothing sent, nothing to log');
+ assert.deepEqual(withholdPersonal(undefined,rec,false),{result:null,withheld:['*'],released:[]},'an unknown type releases nothing');
+ assert.deepEqual(withholdPersonal(undefined,rec,true),{result:rec,withheld:[],released:['*']},'all of it counts as personal');
 });

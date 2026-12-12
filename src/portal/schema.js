@@ -39,10 +39,13 @@ export const personalFields=schema=>Object.entries(schema||{}).filter(([,s])=>s.
 // it, personal fields are set to null and named in withheld. With no schema to go by (the lookup type
 // is no longer offered), nothing is released: default deny. Returns {result, withheld}.
 export function withholdPersonal(schema,record,allowed){
- if(!record||allowed)return {result:record,withheld:[]};
- if(!schema)return {result:null,withheld:['*']};
+ if(!record)return {result:record,withheld:[],released:[]};
+ // released: the personal fields actually sent (for the access log). Of a type with no known schema,
+ // the whole record counts as personal.
+ if(allowed)return {result:record,withheld:[],released:schema?personalFields(schema).filter(k=>Object.hasOwn(record,k)&&record[k]!==null):['*']};
+ if(!schema)return {result:null,withheld:['*'],released:[]};
  const withheld=personalFields(schema).filter(k=>Object.hasOwn(record,k)&&record[k]!==null);
- return {result:withheld.length?{...record,...Object.fromEntries(withheld.map(k=>[k,null]))}:record,withheld};
+ return {result:withheld.length?{...record,...Object.fromEntries(withheld.map(k=>[k,null]))}:record,withheld,released:[]};
 }
 
 // JSON-safe description for API clients and the console.

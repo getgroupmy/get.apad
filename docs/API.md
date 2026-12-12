@@ -82,6 +82,16 @@ Lookup results can hold personal data, such as the registered owner's name in a 
 - No assignment had it when it was introduced: an owner or operator gives it on purpose, in the console's assignment grid ("Personal data", which asks for confirmation). Changes are audited like other assignment changes.
 - A result of a type the gateway no longer knows is not released at all to a client without the permission (`result:null`, `withheld:["*"]`).
 
+### Personal data access log
+Each time a client is sent personal data in a result, the gateway records it (db/025.sql, src/personal-data-log.js): when, which client and APAD account, the lookup type, which fields (`ownerName`, or `*` for a type it no longer knows), how (`job` for GET /v1/jobs/:id, `batch_items`, `batch_csv`; one entry per item), the job, batch and item, and the request id. It never holds the values. Reading the same result again is a new entry; nothing is recorded when a field is withheld or empty.
+- The entry is written before the response is sent. If it cannot be written, the request fails (500) and nothing is sent.
+- The lookup input is kept only as a keyed hash (HMAC with a key derived from `VAULT_KEY`), so an operator can find who was sent the owner of a plate without the log holding plates. After a vault key rotation, older entries stay findable while the previous key is in `VAULT_PREVIOUS_KEYS`.
+- GET /admin/personal-data-log?tenantId&appId?&accountId?&jobId?&limit?&before? returns `{releases:[{id,at,appId,accountId,type,fields,via,jobId,batchId,itemIndex,requestId}],next}`, newest first (every console user of the organisation; 50 a page, up to 200). A plate is refused here, so it never appears in a URL.
+- POST /admin/personal-data-log/search {tenantId,plate,appId?,accountId?,jobId?,limit?,before?} (operators and owners) searches by plate as people type it (`wxy 1234`); 400 `invalid_plate` otherwise. Audited as `personal_data_log.search` with the filters, never the plate.
+- POST /admin/personal-data-log/export {tenantId, same filters} (operators and owners) returns CSV with client and account names, up to 50,000 entries (`X-Truncated: true` when there are more). Audited as `personal_data_log.export` with the row count.
+- Entries are deleted after the organisation's period: 365 days by default (`PERSONAL_DATA_LOG_RETENTION_DAYS`), 30 days to 10 years per organisation (`personalDataLogDays`, docs/RETENTION.md). Erasing an account keeps its entries but clears their hashes, so they can no longer be found by plate.
+- In the console: **Activity → Personal data access**.
+
 ## Audit log search
 
 - Every search is within one organisation the administrator may read (viewers included). Owners may pass `tenantId=gateway` for records that belong to no organisation, such as console user changes; anyone else gets 403 forbidden.
