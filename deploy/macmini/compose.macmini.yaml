@@ -1,0 +1,35 @@
+# Mac mini deployment (deploy/macmini/README.md). Used on top of compose.yaml by deploy/macmini/gateway:
+#   docker compose -f compose.yaml -f deploy/macmini/compose.macmini.yaml --env-file deploy/macmini/.env ...
+# Adds restarts (so the gateway comes back after a reboot), a Cloudflare Tunnel for HTTPS without opening
+# router ports, and a tools container for backups and restores.
+services:
+  db:
+    restart: unless-stopped
+  api:
+    restart: unless-stopped
+  # Outbound-only connection to Cloudflare, which serves PUBLIC_URL over HTTPS and forwards to api:3000.
+  # The tunnel's public hostname must point at http://api:3000 (set in the Cloudflare dashboard).
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.0
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN in deploy/macmini/.env}
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_started
+  # Backups and restores: pg_dump/psql 16 (matching the database) and Node, run on demand only.
+  tools:
+    profiles: ["tools"]
+    build:
+      context: .
+      dockerfile: deploy/macmini/Dockerfile.tools
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?required}
+      VAULT_KEY: ${VAULT_KEY:?required}
+      VAULT_PREVIOUS_KEYS: ${VAULT_PREVIOUS_KEYS:-}
+    volumes:
+      - ${BACKUP_DIR:?set BACKUP_DIR in deploy/macmini/.env}:/backups
+    depends_on:
+      db:
+        condition: service_healthy
