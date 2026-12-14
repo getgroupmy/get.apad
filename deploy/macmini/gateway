@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# One command for the Mac mini deployment (deploy/macmini/README.md). Run from anywhere:
+#   deploy/macmini/gateway setup       first time: write secrets to deploy/macmini/.env, then start
+#   deploy/macmini/gateway preflight   check the settings without starting anything
+#   deploy/macmini/gateway up          build and start (or restart after a change)
+#   deploy/macmini/gateway status      containers, and whether the gateway is ready
+#   deploy/macmini/gateway logs [svc]  follow logs (api, db or tunnel)
+#   deploy/macmini/gateway backup      back up the database to BACKUP_DIR
+#   deploy/macmini/gateway restore F   restore backup file F (stops the API first)
+#   deploy/macmini/gateway verify      check every encrypted value opens and the audit chain holds
+#   deploy/macmini/gateway update      pull the latest main, then rebuild and restart
+#   deploy/macmini/gateway down        stop (data is kept)
+# Works with the bash 3.2 that ships with macOS.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$here/../.." && pwd)"
+envfile="$here/.env"
+compose(){ docker compose --project-name getapad -f "$root/compose.yaml" -f "$here/compose.macmini.yaml" --env-file "$envfile" "$@"; }
+need_env(){ [ -f "$envfile" ] || { echo "No $envfile yet: run '$0 setup' first." >&2; exit 1; }; }
+wait_ready(){
+ printf 'Waiting for the gateway'
+ for _ in $(seq 1 60); do
+  if curl -fsS -o /dev/null http://127.0.0.1:3000/ready 2>/dev/null; then echo ' ready.'; return 0; fi
+  printf '.'; sleep 2
+ done
+ echo; echo "Not ready after 2 minutes. See: $0 logs api" >&2; return 1
+}
+cmd="${1:-help}"; [ $# -gt 0 ] && shift
+case "$cmd" in
+ setup) exec "$here/setup.sh" "$@" ;;
+ preflight) need_env; compose build api >/dev/null; compose run --rm --no-deps api node scripts/preflight.js ;;
+ up) need_env; compose up -d --build; wait_ready ;;
+ status) need_env; compose ps; if curl -fsS -o /dev/null http://127.0.0.1:3000/ready 2>/dev/null; then echo 'Gateway: ready'; else echo 'Gateway: NOT ready'; fi ;;
+ logs) need_env; compose logs -f --tail=200 "$@" ;;
+ backup)
+  need_env; compose --profile tools run --rm --build tools scripts/backup.sh /backups
+  # Keep BACKUP_KEEP_DAYS (default 30) of backups; older ones are removed.
+  dir="$(sed -n 's/^BACKUP_DIR=//p' "$envfile" | tail -1)";keep="$(sed -n 's/^BACKUP_KEEP_DAYS=//p' "$envfile" | tail -1)"
+  if [ -n "$dir" ] && [ -d "$dir" ]; then find "$dir" -maxdepth 1 -name 'getapad-*' -type f -mtime +"${keep:-30}" -print -delete | sed 's/^/Removed old backup: /'; fi ;;
+ restore)
+  need_env; f="${1:?usage: $0 restore <backup file in BACKUP_DIR>}"; name="$(basename "$f")"
+  printf 'This replaces the gateway database with %s. Type RESTORE to continue: ' "$name"; read -r ok
+  [ "$ok" = RESTORE ] || { echo 'Cancelled.'; exit 1; }
+  compose stop api tunnel
+  compose --profile tools run --rm --build tools scripts/restore.sh "/backups/$name"
+  compose up -d; wait_ready ;;
+ verify) need_env; compose --profile tools run --rm --build tools node scripts/verify.js ;;
+ update)
+  need_env; git -C "$root" pull --ff-only origin main
+  compose up -d --build; wait_ready ;;
+ down) need_env; compose down ;;
+ help|-h|--help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' ;;
+ *) echo "Unknown command: $cmd" >&2; sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 1 ;;
+esac

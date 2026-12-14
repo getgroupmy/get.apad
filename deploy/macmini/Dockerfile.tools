@@ -1,0 +1,17 @@
+# Backup and restore tools for the Mac mini deployment: PostgreSQL 16 client tools (the same major version
+# as the database, so dumps always load), Node 22 and the gateway's scripts (backup.sh, restore.sh, verify.js).
+FROM node:22-bookworm-slim AS app
+WORKDIR /app
+COPY package.json ./
+RUN npm install --omit=dev
+
+FROM postgres:16
+COPY --from=app /usr/local/bin/node /usr/local/bin/node
+WORKDIR /app
+COPY --from=app /app/node_modules ./node_modules
+COPY package.json ./
+COPY src ./src
+COPY db ./db
+COPY scripts ./scripts
+ENTRYPOINT []
+CMD ["bash"]

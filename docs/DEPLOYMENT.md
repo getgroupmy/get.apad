@@ -1,8 +1,11 @@
 # Deployment checklist
 
-The gateway is still not production ready: the live APAD portal adapter does not exist and must not be
-built or enabled until APAD has authorised it and the real workflows have been verified with an
-authorised test account (CLAUDE.md). This checklist covers everything else.
+The gateway is still not production ready. The live APAD adapter (`PORTAL_ADAPTER=apad`, lookups
+only) must not be enabled until APAD has authorised it and the real workflows have been verified with an
+authorised test account (CLAUDE.md, docs/LIVE.md). This checklist covers everything else.
+
+For a single machine at home or in an office, deploy/macmini/README.md is a ready-made setup: Docker,
+a Cloudflare Tunnel for HTTPS, generated secrets, restarts and daily backups.
 
 ## Start-up checks
 
